@@ -14,6 +14,7 @@ const maxResultBytes = 128 * 1024;
 const restPath = /^\/rest\/v1\/(?:eventtypes|webhooks(?:\/[a-f0-9-]{36}(?:\/pings)?)?|notifications(?:\/[a-f0-9-]{36})?)(?:\?[^#]*)?$/i;
 const authFailureCodes = new Set(["E00005", "E00006", "E00007", "E00008"]);
 const processingErrorCodes = new Set(["E00001", "E00027", "E00049"]);
+const definitiveRefundErrorCodes = new Set(["50", "51", "54", "55"]);
 
 export type ErrorCode =
   | "invalid_input" | "unavailable" | "write_disabled" | "provider_rejected"
@@ -33,6 +34,7 @@ interface ClientConfig {
   fetch: typeof globalThis.fetch;
   signal?: AbortSignal;
   allowWrites?: boolean;
+  onWriteDispatch?: () => void;
   webhookOrigin?: string;
   hostedReturnOrigin?: string;
 }
@@ -94,13 +96,32 @@ function transactionWithOutcome(body: Payload): boolean {
     && result.transId !== "0";
 }
 
-function gatewayResult(body: unknown, requestName: string, writes: boolean): Payload {
+function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
+  const response = asObject(result.transactionResponse);
+  const responseCode = String(response.responseCode);
+  const codes = Array.isArray(response.errors)
+    ? response.errors.map((entry: unknown) => asObject(entry).errorCode)
+      .filter((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code))
+    : [];
+  const definitiveError = codes.find((code) => definitiveRefundErrorCodes.has(code));
+  if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
+    throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
+  }
+  if (approvedEnvelope && responseCode === "1" &&
+      typeof response.transId === "string" && /^[1-9]\d*$/.test(response.transId)) {
+    return result;
+  }
+  throw uncertain(true);
+}
+
+function gatewayResult(body: unknown, requestName: string, writes: boolean, refund: boolean): Payload {
   const envelope = asObject(body);
   const wrapper = `${requestName.slice(0, -"Request".length)}Response`;
   const result = Object.hasOwn(envelope, wrapper) && !Object.hasOwn(envelope, "messages")
     ? asObject(envelope[wrapper]) : envelope;
   const messages = asObject(result.messages);
   if (messages.resultCode === "Ok") {
+    if (refund) return refundResult(result, true);
     if (writes && requestName === "createTransactionRequest" && !transactionWithOutcome(result)) {
       throw new Error("The transaction response lacks a confirmed outcome.");
     }
@@ -115,7 +136,10 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean): Pay
   if (providerCode && authFailureCodes.has(providerCode)) {
     throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.", providerCode);
   }
-  if (transactionWithOutcome(result)) return result;
+  if (refund && providerCode === "E00027" && result.transactionResponse !== undefined) {
+    return refundResult(result, false);
+  }
+  if (!refund && transactionWithOutcome(result)) return result;
   if (!providerCode) throw new Error("Missing gateway error code.");
   if (writes && processingErrorCodes.has(providerCode)) throw uncertain(true);
   throw new ClientError("provider_rejected", "Authorize.net rejected this request.", providerCode);
@@ -135,7 +159,7 @@ export function createClient(config: ClientConfig) {
   const auth = { name: config.apiLoginId, transactionKey: config.transactionKey };
 
   async function request(
-    path: string, init: RequestInit, writes: boolean, requestName?: string,
+    path: string, init: RequestInit, writes: boolean, requestName?: string, refund = false,
   ): Promise<unknown> {
     const deadline = AbortSignal.timeout(15_000);
     const signal = config.signal ? AbortSignal.any([config.signal, deadline]) : deadline;
@@ -143,6 +167,7 @@ export function createClient(config: ClientConfig) {
       throw new ClientError("provider_unavailable", "The request was canceled before dispatch.");
     }
     let response: Response;
+    if (writes) config.onWriteDispatch?.();
     try {
       response = await config.fetch(`${origin}${path}`, { ...init, redirect: "manual", signal });
     } catch {
@@ -161,7 +186,7 @@ export function createClient(config: ClientConfig) {
     }
     try {
       const value = await decode(response);
-      return requestName ? gatewayResult(value, requestName, writes) : value;
+      return requestName ? gatewayResult(value, requestName, writes, refund) : value;
     } catch (error) {
       if (error instanceof ClientError) throw error;
       if (writes) throw uncertain(true);
@@ -173,11 +198,13 @@ export function createClient(config: ClientConfig) {
     if (!/^[A-Za-z][A-Za-z0-9]*Request$/.test(name) || Object.hasOwn(body, "merchantAuthentication")) {
       throw new ClientError("invalid_input", "The operation request is invalid.");
     }
+    const refund = writes && name === "createTransactionRequest" &&
+      (body.transactionRequest as Payload | undefined)?.transactionType === "refundTransaction";
     const result = await request("/xml/v1/request.api", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: encode({ [name]: { merchantAuthentication: auth, ...body } }),
-    }, writes, name);
+    }, writes, name, refund);
     return asObject(result);
   }
 

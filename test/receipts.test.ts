@@ -229,3 +229,118 @@ test("invalid input fails before reservation or transmission", async () => {
     assert.equal(db.prepare("SELECT count(*) AS n FROM operation_receipts").get()!.n, 0);
   } finally { db.close(); }
 });
+
+test("refund receipts distinguish preflight errors, gateway rejections and unknown outcomes", async (context) => {
+  const { db, storage } = database();
+  context.after(() => db.close());
+  const ok = { resultCode: "Ok" };
+  const gatewayError = (code: string) => ({ resultCode: "Error", message: [{ code }] });
+  const original = {
+    transactionStatus: "settledSuccessfully",
+    transactionType: "authCaptureTransaction",
+    settleAmount: "9.95",
+    payment: { creditCard: { cardNumber: "XXXX0001" } },
+  };
+  const approved = () => Response.json({
+    messages: ok, transactionResponse: { responseCode: "1", transId: "90001", authCode: "PRIVATE" },
+  });
+  const transactionError = (responseCode: string, transId: string, errorCode: string) => () => Response.json({
+    messages: gatewayError("E00027"),
+    transactionResponse: { responseCode, transId, errors: [{ errorCode, errorText: "PRIVATE" }] },
+  });
+  const lostResponse = () => { throw new Error("PRIVATE"); };
+  const unreadable = () => new Response("not JSON");
+  type Fixture = {
+    name: string;
+    lookup?: (id: string) => Response;
+    refund?: () => Response;
+    expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
+    code?: string;
+  };
+  const fixtures: Fixture[] = [
+    { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable" },
+    { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response" },
+    { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
+    { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
+    { name: "gateway rejects refund", refund: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
+    { name: "gateway rejects credentials after dispatch", refund: () => Response.json({ messages: gatewayError("E00007") }), expected: "provider_error", code: "E00007" },
+    { name: "PRA decline with no ID", refund: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
+    { name: "PRA decline with an ID", refund: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
+    { name: "credit is ineligible", refund: transactionError("3", "0", "54"), expected: "provider_error", code: "54" },
+    { name: "generic failure has no transaction reason", refund: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown" },
+    { name: "processing error is inconclusive", refund: transactionError("3", "0", "57"), expected: "completion_unknown" },
+    { name: "refund fetch fails", refund: lostResponse, expected: "completion_unknown" },
+    { name: "refund body is unreadable", refund: unreadable, expected: "completion_unknown" },
+    { name: "held refund is not approved", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown" },
+    { name: "approval lacks a credit ID", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
+    { name: "PRA approval", refund: approved, expected: "succeeded" },
+  ];
+  let fixture: Fixture;
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    const body = await new Response(init.body).json();
+    if (body.getTransactionDetailsRequest) {
+      requests.push("lookup");
+      const { transId } = body.getTransactionDetailsRequest;
+      return fixture.lookup?.(transId) ?? Response.json({ messages: ok, transaction: { ...original, transId } });
+    }
+    const { transactionType } = body.createTransactionRequest.transactionRequest;
+    requests.push(transactionType);
+    assert.equal(transactionType, "refundTransaction");
+    assert.ok(fixture.refund);
+    return fixture.refund();
+  });
+
+  const { cache } = isolatedCacheSession(async () => ({
+    ok: true, value: { entry: { value: "generation", version: "v1", freshUntil: Date.now() + 60_000, staleUntil: Date.now() + 60_000 }, lease: null },
+  }));
+  const handler = createAppHandler(app);
+  const requirements = await handler(new Request("https://executor.invalid/", {
+    method: "POST", body: JSON.stringify({ operation: "requirements" }),
+  }), hostContext({ app: {} }));
+  const { value } = await requirements.json();
+  const call = async (transactionId: string, amount = "1.25") => {
+    const input = { operation: "refund_transaction", args: { transactionId, amount } };
+    const response = await handler(new Request("https://executor.invalid/", {
+      method: "POST", body: JSON.stringify({ operation: "call", kind: "mutation", tool: "write", input }),
+    }), { ...hostContext({ app: {}, user: { merchant: {
+      id: "acc_fixture", method: "production", generation: 1,
+      fields: { apiLoginId: "fixture", transactionKey: "fixture-key" },
+      provider: value.accounts.user.merchant.definition,
+    } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.doesNotMatch(text, /PRIVATE/);
+    return JSON.parse(text).value;
+  };
+
+  for (const [index, row] of fixtures.entries()) {
+    fixture = row;
+    requests.length = 0;
+    const transactionId = String(10001 + index);
+    const result = await call(transactionId);
+    if (row.expected === "not_submitted") {
+      assert.equal(result.status, row.expected, row.name);
+      assert.equal(result.error.code, row.code, row.name);
+      assert.equal(result.receipt, undefined, row.name);
+      assert.deepEqual(requests, ["lookup"], row.name);
+
+      fixture = { name: "lookup recovers", refund: approved, expected: "succeeded" };
+      const recovered = await call(transactionId);
+      assert.equal(recovered.receipt.state, "succeeded", row.name);
+      assert.equal(recovered.replayed, false, row.name);
+      assert.deepEqual(requests, ["lookup", "lookup", "refundTransaction"], row.name);
+      continue;
+    }
+
+    assert.equal(result.receipt.state, row.expected, row.name);
+    assert.equal(result.receipt.providerCode, row.code, row.name);
+    assert.deepEqual(result.result?.transactionResponse, row.expected === "succeeded"
+      ? { responseCode: "1", transId: "90001" }
+      : undefined, row.name);
+    const replay = await call(transactionId);
+    assert.equal(replay.replayed, true, row.name);
+    assert.deepEqual(replay.receipt, result.receipt, row.name);
+    assert.deepEqual(requests, ["lookup", "refundTransaction"], row.name);
+  }
+});

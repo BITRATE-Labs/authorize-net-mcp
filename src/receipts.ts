@@ -1,9 +1,14 @@
 import type { Sql } from "apps";
+import type { ErrorCode } from "./client.js";
 
 export type ReceiptState = "in_flight" | "succeeded" | "provider_error" | "completion_unknown";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Receipt = { key: string; fingerprint: string; state: ReceiptState; providerCode?: string; createdAt: number; updatedAt: number };
-export class NotSubmittedError extends Error {}
+export class NotSubmittedError extends Error {
+  constructor(message: string, readonly code: ErrorCode = "invalid_input") {
+    super(message);
+  }
+}
 
 export interface ReceiptStore {
   // Claim and lookup must be atomic across concurrent calls.

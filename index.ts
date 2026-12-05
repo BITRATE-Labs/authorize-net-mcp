@@ -118,19 +118,23 @@ export default defineApp(requirements, async (evaluation) => {
         scope: { callerId: account.id, accountId: account.id, environment },
         operation, normalizedInput: z.json().parse(args),
         invoke: async () => {
+          let dispatched = false;
           try {
             result = await createClient({
               environment, apiLoginId: account.fields.apiLoginId,
               transactionKey: account.fields.transactionKey, fetch: ctx.fetch,
               signal: ctx.signal, allowWrites: true,
+              onWriteDispatch: () => { dispatched = true; },
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
             }).execute(getOperation(operation), args);
             return { status: 'succeeded' };
           } catch (error) {
-            if (error instanceof ClientError && error.code === 'invalid_input') {
-              throw new NotSubmittedError(error.message);
+            if (!dispatched) {
+              if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
+              throw new NotSubmittedError('The operation failed before dispatch.');
             }
-            if (error instanceof ClientError && error.code === 'provider_rejected') {
+            if (error instanceof ClientError &&
+                (error.code === 'provider_rejected' || error.code === 'credentials_rejected')) {
               return { status: 'provider_error', definitive: true, providerCode: error.providerCode };
             }
             throw error;
@@ -138,7 +142,7 @@ export default defineApp(requirements, async (evaluation) => {
         },
       }).catch((error: unknown) => {
         if (!(error instanceof NotSubmittedError)) throw error;
-        return { status: 'not_submitted', error: { code: 'invalid_input', message: error.message } };
+        return { status: 'not_submitted', error: { code: error.code, message: error.message } };
       });
       return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}) });
     }),
