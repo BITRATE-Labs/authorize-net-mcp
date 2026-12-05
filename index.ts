@@ -129,9 +129,9 @@ export default defineApp(requirements, async (evaluation) => {
             }).execute(getOperation(operation), args);
             return { status: 'succeeded' };
           } catch (error) {
-            const gatewayAuthRejected = error instanceof ClientError &&
-              error.code === 'credentials_rejected' && error.providerCode !== undefined;
-            if (!dispatched || gatewayAuthRejected) {
+            const refundAuthRejected = (operation === 'refund_transaction' || operation === 'paypal_refund') &&
+              error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
+            if (!dispatched || refundAuthRejected) {
               if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
               throw new NotSubmittedError('The operation failed before dispatch.');
             }

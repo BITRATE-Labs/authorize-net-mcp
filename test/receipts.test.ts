@@ -253,7 +253,8 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
   type Fixture = {
     name: string;
     lookup?: (id: string) => Response;
-    refund?: () => Response;
+    operation?: "charge_profile";
+    write?: () => Response;
     expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
     code?: string;
     transactionId?: string;
@@ -263,24 +264,27 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response" },
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
     { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
-    { name: "gateway rejects refund", refund: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
-    { name: "gateway rejects credentials after dispatch", refund: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected" },
-    { name: "bare HTTP 401 is inconclusive", refund: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
-    { name: "PRA decline with no ID", refund: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
-    { name: "PRA decline with an ID", refund: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
-    { name: "credit is ineligible", refund: transactionError("3", "0", "54"), expected: "provider_error", code: "54" },
-    { name: "numeric ineligibility reason", refund: transactionError("3", "0", 54), expected: "provider_error", code: "54" },
-    { name: "generic failure has no transaction reason", refund: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown" },
-    { name: "processing error is inconclusive", refund: transactionError("3", "0", "57"), expected: "completion_unknown" },
-    { name: "inconclusive processing error still returns its ID", refund: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
-    { name: "refund fetch fails", refund: lostResponse, expected: "completion_unknown" },
-    { name: "refund body is unreadable", refund: unreadable, expected: "completion_unknown" },
-    { name: "held refund is not approved", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
-    { name: "approval lacks a credit ID", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
-    { name: "gateway error conflicts with refund approval", refund: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
-    { name: "credential error conflicts with a held refund", refund: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
-    { name: "malformed decline code", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },
-    { name: "PRA approval", refund: approved, expected: "succeeded" },
+    { name: "gateway rejects refund", write: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
+    { name: "gateway rejects credentials after dispatch", write: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected" },
+    { name: "credential error does not release a charge claim", operation: "charge_profile", write: () => Response.json({
+      messages: gatewayError("E00007"), transactionResponse: { responseCode: "1", transId: "90001" },
+    }), expected: "completion_unknown" },
+    { name: "bare HTTP 401 is inconclusive", write: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
+    { name: "PRA decline with no ID", write: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
+    { name: "PRA decline with an ID", write: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
+    { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54" },
+    { name: "numeric ineligibility reason", write: transactionError("3", "0", 54), expected: "provider_error", code: "54" },
+    { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown" },
+    { name: "processing error is inconclusive", write: transactionError("3", "0", "57"), expected: "completion_unknown" },
+    { name: "inconclusive processing error still returns its ID", write: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
+    { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown" },
+    { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown" },
+    { name: "held refund is not approved", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
+    { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "credential error conflicts with a held refund", write: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "malformed decline code", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },
+    { name: "PRA approval", write: approved, expected: "succeeded" },
   ];
   let fixture: Fixture;
   const requests: string[] = [];
@@ -293,9 +297,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     }
     const { transactionType } = body.createTransactionRequest.transactionRequest;
     requests.push(transactionType);
-    assert.equal(transactionType, "refundTransaction");
-    assert.ok(fixture.refund);
-    return fixture.refund();
+    assert.equal(transactionType, fixture.operation === "charge_profile" ? "authCaptureTransaction" : "refundTransaction");
+    assert.ok(fixture.write);
+    return fixture.write();
   });
 
   const { cache } = isolatedCacheSession(async () => ({
@@ -307,7 +311,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
   }), hostContext({ app: {} }));
   const { value } = await requirements.json();
   const call = async (transactionId: string, amount = "1.25") => {
-    const input = { operation: "refund_transaction", args: { transactionId, amount } };
+    const input = fixture.operation === "charge_profile"
+      ? { operation: fixture.operation, args: { amount, customerProfileId: transactionId, customerPaymentProfileId: "12345" } }
+      : { operation: "refund_transaction", args: { transactionId, amount } };
     const response = await handler(new Request("https://executor.invalid/", {
       method: "POST", body: JSON.stringify({ operation: "call", kind: "mutation", tool: "write", input }),
     }), { ...hostContext({ app: {}, user: { merchant: {
@@ -330,10 +336,10 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       assert.equal(result.status, row.expected, row.name);
       assert.equal(result.error.code, row.code, row.name);
       assert.equal(result.receipt, undefined, row.name);
-      const initialRequests = row.refund ? ["lookup", "refundTransaction"] : ["lookup"];
+      const initialRequests = row.write ? ["lookup", "refundTransaction"] : ["lookup"];
       assert.deepEqual(requests, initialRequests, row.name);
 
-      fixture = { name: "preflight or credentials recover", refund: approved, expected: "succeeded" };
+      fixture = { name: "preflight or credentials recover", write: approved, expected: "succeeded" };
       const recovered = await call(transactionId);
       assert.equal(recovered.receipt.state, "succeeded", row.name);
       assert.equal(recovered.replayed, false, row.name);
@@ -351,6 +357,6 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     assert.equal(replay.replayed, true, row.name);
     assert.deepEqual(replay.receipt, result.receipt, row.name);
     assert.equal(replay.result, undefined, row.name);
-    assert.deepEqual(requests, ["lookup", "refundTransaction"], row.name);
+    assert.deepEqual(requests, row.operation === "charge_profile" ? ["authCaptureTransaction"] : ["lookup", "refundTransaction"], row.name);
   }
 });
