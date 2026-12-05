@@ -155,7 +155,7 @@ export default defineApp(requirements, async (evaluation) => {
         },
       }).catch((error: unknown) => {
         if (!(error instanceof NotSubmittedError)) throw error;
-        return { status: 'not_submitted' };
+        return { status: 'not_submitted', error: { code: error.code, message: error.message } };
       });
       return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}), ...(failure ? { error: failure } : {}) });
     }),

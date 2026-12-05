@@ -9,6 +9,7 @@ const hosts: Record<Environment, string> = {
 };
 
 const maxResponseBytes = 2 * 1024 * 1024;
+const errorBodyTimeoutMs = 1_000;
 const maxRequestBytes = 64 * 1024;
 const maxResultBytes = 128 * 1024;
 const restPath = /^\/rest\/v1\/(?:eventtypes|webhooks(?:\/[a-f0-9-]{36}(?:\/pings)?)?|notifications(?:\/[a-f0-9-]{36})?)(?:\?[^#]*)?$/i;
@@ -25,7 +26,7 @@ type FailureDiagnostics = {
   httpStatus?: number;
   gatewayCode?: string;
   transactionResponseCode?: string;
-  transactionErrorCode?: string;
+  transactionErrorCodes?: string[];
   transactionId?: string;
 };
 
@@ -77,26 +78,29 @@ function encode(value: unknown): string {
   return body;
 }
 
-async function decode(response: Response): Promise<unknown> {
+async function decode(response: Response, signal?: AbortSignal): Promise<unknown> {
   if (response.status === 204 || response.body === null) return {};
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   let json = "";
   let bytes = 0;
   try {
+    signal?.throwIfAborted();
     while (true) {
       const chunk = await reader.read();
+      signal?.throwIfAborted();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > maxResponseBytes) {
-        await reader.cancel();
-        throw new Error("Response limit exceeded.");
-      }
+      if (bytes > maxResponseBytes) throw new Error("Response limit exceeded.");
       json += decoder.decode(chunk.value, { stream: true });
     }
     json += decoder.decode();
     return json === "" ? {} : JSON.parse(json, preserveProviderNumbers);
   } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -195,14 +199,19 @@ function gatewayEvidence(body: unknown, requestName?: string): Omit<FailureDiagn
     .map((entry: unknown) => recordOrEmpty(entry).code)
     .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code)) : undefined;
   const responseCode = normalizeNumericCode(transaction.responseCode);
-  const transactionErrorCode = Array.isArray(transaction.errors) ? transaction.errors
-    .map((entry: unknown) => normalizeNumericCode(recordOrEmpty(entry).errorCode))
-    .find((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code)) : undefined;
+  const transactionErrorCodes = new Set<string>();
+  if (Array.isArray(transaction.errors)) {
+    for (const entry of transaction.errors) {
+      const code = normalizeNumericCode(recordOrEmpty(entry).errorCode);
+      if (typeof code === "string" && /^\d{1,8}$/.test(code)) transactionErrorCodes.add(code);
+      if (transactionErrorCodes.size === 8) break;
+    }
+  }
   const transId = transaction.transId;
   return {
     ...(gatewayCode ? { gatewayCode } : {}),
     ...(typeof responseCode === "string" && /^[1-4]$/.test(responseCode) ? { transactionResponseCode: responseCode } : {}),
-    ...(transactionErrorCode ? { transactionErrorCode } : {}),
+    ...(transactionErrorCodes.size ? { transactionErrorCodes: [...transactionErrorCodes] } : {}),
     ...(typeof transId === "string" && /^[1-9]\d{0,31}$/.test(transId) ? { transactionId: transId } : {}),
   };
 }
@@ -239,8 +248,10 @@ export function createClient(config: ClientConfig) {
     const httpStatus = response.status;
     if (!response.ok) {
       // Treat an error body as evidence only. An intermediary may have supplied the response.
-      const value = requestName ? await decode(response).catch(() => undefined) : undefined;
-      if (!requestName) await response.body?.cancel().catch(() => {});
+      const value = requestName
+        ? await decode(response, AbortSignal.any([signal, AbortSignal.timeout(errorBodyTimeoutMs)])).catch(() => undefined)
+        : undefined;
+      if (!requestName) void response.body?.cancel().catch(() => {});
       const diagnostics = { stage: "http_response" as const, httpStatus, ...gatewayEvidence(value, requestName) };
       if (httpStatus === 401) {
         throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.").withDiagnostics(diagnostics);

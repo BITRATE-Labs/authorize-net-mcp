@@ -259,7 +259,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     code?: string;
     transactionId?: string;
     responseCode?: string;
-    diagnostics?: Record<string, string | number>;
+    diagnostics?: Record<string, string | number | string[]>;
   };
   const fixtures: Fixture[] = [
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
@@ -275,9 +275,14 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "PRA decline with no ID", write: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
     { name: "PRA decline with an ID", write: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
     { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54",
-      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"] } },
     { name: "numeric ineligibility reason", write: transactionError("3", "0", 54), expected: "provider_error", code: "54",
-      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"] } },
+    { name: "all recognized reasons accompany the selected receipt code", write: () => Response.json({
+      messages: gatewayError("E00027"),
+      transactionResponse: { responseCode: "3", errors: [{ errorCode: 57 }, { errorCode: 54 }, { errorCode: "57" }] },
+    }), expected: "provider_error", code: "54",
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["57", "54"] } },
     { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown",
       diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027" } },
     { name: "HTTP error preserves bounded gateway evidence without classifying the credit", write: () => Response.json({
@@ -286,7 +291,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
         transactionResponse: { responseCode: 3, errors: [{ errorCode: 54, errorText: "PRIVATE" }] },
       },
     }, { status: 400 }), expected: "completion_unknown",
-      diagnostics: { stage: "http_response", httpStatus: 400, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+      diagnostics: { stage: "http_response", httpStatus: 400, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"] } },
     { name: "HTTP 401 with an auth code still keeps the claim", write: () => Response.json({
       messages: gatewayError("E00007"),
     }, { status: 401 }), expected: "completion_unknown",

@@ -215,6 +215,35 @@ test('processing errors and acknowledgments without a transaction outcome remain
   }
 });
 
+test('gateway error bodies are canceled after invalid UTF-8 or a stalled read', async () => {
+  for (const invalidUtf8 of [true, false]) {
+    const controller = new AbortController();
+    const guard = setTimeout(() => controller.abort(), 2_500);
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) { if (invalidUtf8) stream.enqueue(Uint8Array.of(0xff)); },
+      cancel() { cancelled = true; },
+    });
+    const { client } = mockClient([new Response(body, { status: 502 })], {
+      allowWrites: true, signal: controller.signal,
+    });
+    try {
+      await assert.rejects(client.execute(getOperation('charge_profile'), {
+        customerProfileId: '1', customerPaymentProfileId: '2', amount: '2.25',
+      }), (failure: unknown) => {
+        assert.ok(failure instanceof ClientError);
+        assert.equal(failure.code, 'completion_unknown');
+        assert.deepEqual(failure.diagnostics, { stage: 'http_response', httpStatus: 502 });
+        return true;
+      });
+      assert.equal(cancelled, true);
+      assert.equal(controller.signal.aborted, false);
+    } finally {
+      clearTimeout(guard);
+    }
+  }
+});
+
 test('redirects are returned without following or resubmitting a write', async () => {
   const { client, calls } = mockClient([new Response(null, { status: 307, headers: { Location: 'https://attacker.invalid' } })], { allowWrites: true });
   await assert.rejects(client.execute(getOperation('charge_profile'), { amount: '1.00', customerProfileId: '12', customerPaymentProfileId: '34' }), errorCode('completion_unknown'));
