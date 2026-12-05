@@ -21,7 +21,12 @@ export type ErrorCode =
   | "credentials_rejected" | "provider_unavailable" | "invalid_response" | "completion_unknown";
 
 export class ClientError extends Error {
-  constructor(readonly code: ErrorCode, message: string, readonly providerCode?: string) {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+    readonly providerCode?: string,
+    readonly providerTransactionId?: string,
+  ) {
     super(providerCode ? `${message} [${providerCode}]` : message);
     this.name = "ClientError";
   }
@@ -96,22 +101,25 @@ function transactionWithOutcome(body: Payload): boolean {
     && result.transId !== "0";
 }
 
+function normalizeNumericCode(code: unknown): unknown {
+  return typeof code === "number" ? String(code) : code;
+}
+
 function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
   const response = asObject(result.transactionResponse);
-  const responseCode = typeof response.responseCode === "number" ? String(response.responseCode) : response.responseCode;
+  const responseCode = normalizeNumericCode(response.responseCode);
+  const transId = typeof response.transId === "string" && /^[1-9]\d{0,31}$/.test(response.transId)
+    ? response.transId : undefined;
   const codes = Array.isArray(response.errors)
-    ? response.errors.map((entry: unknown) => asObject(entry).errorCode)
+    ? response.errors.map((entry: unknown) => normalizeNumericCode(asObject(entry).errorCode))
       .filter((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code))
     : [];
   const definitiveError = codes.find((code) => definitiveRefundErrorCodes.has(code));
   if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
     throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
   }
-  if (approvedEnvelope && responseCode === "1" &&
-      typeof response.transId === "string" && /^[1-9]\d*$/.test(response.transId)) {
-    return result;
-  }
-  throw uncertain(true);
+  if (approvedEnvelope && responseCode === "1" && transId) return result;
+  throw uncertain(true, transId);
 }
 
 function gatewayResult(body: unknown, requestName: string, writes: boolean, refund: boolean): Payload {
@@ -145,9 +153,9 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
   throw new ClientError("provider_rejected", "Authorize.net rejected this request.", providerCode);
 }
 
-function uncertain(writes: boolean): ClientError {
+function uncertain(writes: boolean, providerTransactionId?: string): ClientError {
   return writes
-    ? new ClientError("completion_unknown", "The provider may have received the write. Reconcile its state before another submission.")
+    ? new ClientError("completion_unknown", "The provider may have received the write. Reconcile its state before another submission.", undefined, providerTransactionId)
     : new ClientError("provider_unavailable", "The Authorize.net request did not complete.");
 }
 

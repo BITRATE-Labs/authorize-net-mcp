@@ -134,8 +134,12 @@ export default defineApp(requirements, async (evaluation) => {
               throw new NotSubmittedError('The operation failed before dispatch.');
             }
             if (error instanceof ClientError &&
-                (error.code === 'provider_rejected' || error.code === 'credentials_rejected')) {
+                (error.code === 'provider_rejected' ||
+                  (error.code === 'credentials_rejected' && error.providerCode !== undefined))) {
               return { status: 'provider_error', definitive: true, providerCode: error.providerCode };
+            }
+            if (error instanceof ClientError && error.code === 'completion_unknown' && error.providerTransactionId) {
+              result = { transactionResponse: { transId: error.providerTransactionId } };
             }
             throw error;
           }
