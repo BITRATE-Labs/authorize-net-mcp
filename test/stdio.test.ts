@@ -82,7 +82,7 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     assert.equal(gatewayFailure.isError, true);
     assert.partialDeepStrictEqual(gatewayFailure.structuredContent, {
       error: { code: 'completion_unknown',
-        diagnostics: { stage: 'http_response', httpStatus: 400, gatewayCode: 'E00029' } },
+        diagnostics: { stage: 'http_response', httpStatus: 400, unverifiedGateway: { gatewayCode: 'E00029' } } },
     });
     assert.doesNotMatch(JSON.stringify(gatewayFailure), /hidden failure body/);
   } catch (error) {

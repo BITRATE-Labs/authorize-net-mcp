@@ -259,7 +259,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     code?: string;
     transactionId?: string;
     responseCode?: string;
-    diagnostics?: Record<string, string | number | string[]>;
+    diagnostics?: Record<string, unknown>;
   };
   const fixtures: Fixture[] = [
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
@@ -280,9 +280,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"] } },
     { name: "all recognized reasons accompany the selected receipt code", write: () => Response.json({
       messages: gatewayError("E00027"),
-      transactionResponse: { responseCode: "3", errors: [{ errorCode: 57 }, { errorCode: 54 }, { errorCode: "57" }] },
+      transactionResponse: { responseCode: "3", errors: [57, 57, 58, 59, 60, 61, 62, 63, 64, 54].map((errorCode) => ({ errorCode })) },
     }), expected: "provider_error", code: "54",
-      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["57", "54"] } },
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54", "57", "58", "59", "60", "61", "62", "63"] } },
     { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown",
       diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027" } },
     { name: "HTTP error preserves bounded gateway evidence without classifying the credit", write: () => Response.json({
@@ -291,11 +291,19 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
         transactionResponse: { responseCode: 3, errors: [{ errorCode: 54, errorText: "PRIVATE" }] },
       },
     }, { status: 400 }), expected: "completion_unknown",
-      diagnostics: { stage: "http_response", httpStatus: 400, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"] } },
+      diagnostics: { stage: "http_response", httpStatus: 400, unverifiedGateway: {
+        gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["54"],
+      } } },
+    { name: "credit-looking fields from HTTP 502 are unverified", write: () => Response.json({
+      messages: ok, transactionResponse: { responseCode: "1", transId: "90001" },
+    }, { status: 502 }), expected: "completion_unknown",
+      diagnostics: { stage: "http_response", httpStatus: 502, unverifiedGateway: {
+        transactionResponseCode: "1", transactionId: "90001",
+      } } },
     { name: "HTTP 401 with an auth code still keeps the claim", write: () => Response.json({
       messages: gatewayError("E00007"),
     }, { status: 401 }), expected: "completion_unknown",
-      diagnostics: { stage: "http_response", httpStatus: 401, gatewayCode: "E00007" } },
+      diagnostics: { stage: "http_response", httpStatus: 401, unverifiedGateway: { gatewayCode: "E00007" } } },
     { name: "proxy HTML has only HTTP metadata", write: () => new Response("<html>PRIVATE</html>", { status: 502 }), expected: "completion_unknown",
       diagnostics: { stage: "http_response", httpStatus: 502 } },
     { name: "oversized HTTP error stays bounded", write: () => Response.json({

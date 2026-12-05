@@ -98,7 +98,7 @@ export default defineApp(requirements, async (evaluation) => {
       return z.json().parse({ environment, ...schedules });
     }),
     write: mutation({
-      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'}`,
+      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'} Failure diagnostics are returned on the first response only.`,
       input: record(json()), output: json(),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       approval: ({ toolInput }) => {

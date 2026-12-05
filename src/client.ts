@@ -21,13 +21,16 @@ export type ErrorCode =
   | "invalid_input" | "unavailable" | "write_disabled" | "provider_rejected"
   | "credentials_rejected" | "provider_unavailable" | "invalid_response" | "completion_unknown";
 
-type FailureDiagnostics = {
-  stage: "fetch" | "http_response" | "decode" | "gateway" | "projection";
-  httpStatus?: number;
+type GatewayEvidence = {
   gatewayCode?: string;
   transactionResponseCode?: string;
   transactionErrorCodes?: string[];
   transactionId?: string;
+};
+type FailureDiagnostics = GatewayEvidence & {
+  stage: "fetch" | "http_response" | "decode" | "gateway" | "projection";
+  httpStatus?: number;
+  unverifiedGateway?: GatewayEvidence;
 };
 
 export class ClientError extends Error {
@@ -190,7 +193,7 @@ function recordOrEmpty(value: unknown): Payload {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Payload : {};
 }
 
-function gatewayEvidence(body: unknown, requestName?: string): Omit<FailureDiagnostics, "stage"> {
+function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: string): GatewayEvidence {
   const result = gatewayPayload(body, requestName);
   const messages = recordOrEmpty(result.messages);
   if (messages.resultCode !== "Ok" && messages.resultCode !== "Error") return {};
@@ -200,6 +203,7 @@ function gatewayEvidence(body: unknown, requestName?: string): Omit<FailureDiagn
     .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code)) : undefined;
   const responseCode = normalizeNumericCode(transaction.responseCode);
   const transactionErrorCodes = new Set<string>();
+  if (selectedCode && /^\d{1,8}$/.test(selectedCode)) transactionErrorCodes.add(selectedCode);
   if (Array.isArray(transaction.errors)) {
     for (const entry of transaction.errors) {
       const code = normalizeNumericCode(recordOrEmpty(entry).errorCode);
@@ -252,7 +256,11 @@ export function createClient(config: ClientConfig) {
         ? await decode(response, AbortSignal.any([signal, AbortSignal.timeout(errorBodyTimeoutMs)])).catch(() => undefined)
         : undefined;
       if (!requestName) void response.body?.cancel().catch(() => {});
-      const diagnostics = { stage: "http_response" as const, httpStatus, ...gatewayEvidence(value, requestName) };
+      const evidence = gatewayEvidence(value, requestName);
+      const diagnostics = {
+        stage: "http_response" as const, httpStatus,
+        ...(Object.keys(evidence).length ? { unverifiedGateway: evidence } : {}),
+      };
       if (httpStatus === 401) {
         throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.").withDiagnostics(diagnostics);
       }
@@ -275,7 +283,7 @@ export function createClient(config: ClientConfig) {
     } catch (failure) {
       const error = failure instanceof ClientError ? failure
         : writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
-      throw error.withDiagnostics({ stage: "gateway", httpStatus, ...gatewayEvidence(value, requestName) });
+      throw error.withDiagnostics({ stage: "gateway", httpStatus, ...gatewayEvidence(value, requestName, error.providerCode) });
     }
   }
 
