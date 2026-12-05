@@ -98,7 +98,7 @@ function transactionWithOutcome(body: Payload): boolean {
 
 function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
   const response = asObject(result.transactionResponse);
-  const responseCode = String(response.responseCode);
+  const responseCode = typeof response.responseCode === "number" ? String(response.responseCode) : response.responseCode;
   const codes = Array.isArray(response.errors)
     ? response.errors.map((entry: unknown) => asObject(entry).errorCode)
       .filter((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code))

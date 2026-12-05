@@ -273,6 +273,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "refund body is unreadable", refund: unreadable, expected: "completion_unknown" },
     { name: "held refund is not approved", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown" },
     { name: "approval lacks a credit ID", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
+    { name: "malformed decline code", refund: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },
     { name: "PRA approval", refund: approved, expected: "succeeded" },
   ];
   let fixture: Fixture;
