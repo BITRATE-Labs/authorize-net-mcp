@@ -141,11 +141,11 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
   const providerCode = messages.message
     .map((entry: unknown) => asObject(entry).code)
     .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code));
+  if (refund && result.transactionResponse !== undefined) {
+    return refundResult(result, false);
+  }
   if (providerCode && authFailureCodes.has(providerCode)) {
     throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.", providerCode);
-  }
-  if (refund && providerCode === "E00027" && result.transactionResponse !== undefined) {
-    return refundResult(result, false);
   }
   if (!refund && transactionWithOutcome(result)) return result;
   if (!providerCode) throw new Error("Missing gateway error code.");
