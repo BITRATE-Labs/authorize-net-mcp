@@ -76,6 +76,15 @@ test('standard MCP stdio client discovers and calls production reads and writes'
       result: { transactionResponse: { responseCode: '4', transId: '90001' } },
     });
     assert.doesNotMatch(JSON.stringify(heldRefund), /hidden refund authorization/);
+    const gatewayFailure = await client.callTool({ name: 'write', arguments: {
+      operation: 'refund_transaction', args: { transactionId: '10001', amount: '2.25' },
+    } });
+    assert.equal(gatewayFailure.isError, true);
+    assert.partialDeepStrictEqual(gatewayFailure.structuredContent, {
+      error: { code: 'completion_unknown',
+        diagnostics: { stage: 'http_response', httpStatus: 400, gatewayCode: 'E00029' } },
+    });
+    assert.doesNotMatch(JSON.stringify(gatewayFailure), /hidden failure body/);
   } catch (error) {
     if (diagnostics) context.diagnostic(diagnostics);
     throw error;

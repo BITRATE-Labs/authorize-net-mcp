@@ -26,12 +26,7 @@ async function toolResult(run: () => Promise<Record<string, unknown>> | Record<s
     return response(await run());
   } catch (error) {
     const detail = error instanceof ClientError
-      ? {
-          code: error.code,
-          message: error.message,
-          ...(error.providerCode ? { providerCode: error.providerCode } : {}),
-          ...(error.providerTransactionId ? { providerTransactionId: error.providerTransactionId } : {}),
-        }
+      ? error.details()
       : { code: 'invalid_input', message: 'Check the operation and its input schema.' };
     return { ...response({ environment, error: detail }), isError: true };
   }

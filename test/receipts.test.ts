@@ -259,10 +259,11 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     code?: string;
     transactionId?: string;
     responseCode?: string;
+    diagnostics?: Record<string, string | number>;
   };
   const fixtures: Fixture[] = [
-    { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable" },
-    { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response" },
+    { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
+    { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
     { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
     { name: "gateway rejects refund", write: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
@@ -273,13 +274,36 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "bare HTTP 401 is inconclusive", write: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
     { name: "PRA decline with no ID", write: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
     { name: "PRA decline with an ID", write: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
-    { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54" },
-    { name: "numeric ineligibility reason", write: transactionError("3", "0", 54), expected: "provider_error", code: "54" },
-    { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown" },
+    { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54",
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+    { name: "numeric ineligibility reason", write: transactionError("3", "0", 54), expected: "provider_error", code: "54",
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+    { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown",
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00027" } },
+    { name: "HTTP error preserves bounded gateway evidence without classifying the credit", write: () => Response.json({
+      createTransactionResponse: {
+        messages: { resultCode: "Error", message: [{ code: "PRIVATE" }, { code: "E00027", text: "PRIVATE" }] },
+        transactionResponse: { responseCode: 3, errors: [{ errorCode: 54, errorText: "PRIVATE" }] },
+      },
+    }, { status: 400 }), expected: "completion_unknown",
+      diagnostics: { stage: "http_response", httpStatus: 400, gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCode: "54" } },
+    { name: "HTTP 401 with an auth code still keeps the claim", write: () => Response.json({
+      messages: gatewayError("E00007"),
+    }, { status: 401 }), expected: "completion_unknown",
+      diagnostics: { stage: "http_response", httpStatus: 401, gatewayCode: "E00007" } },
+    { name: "proxy HTML has only HTTP metadata", write: () => new Response("<html>PRIVATE</html>", { status: 502 }), expected: "completion_unknown",
+      diagnostics: { stage: "http_response", httpStatus: 502 } },
+    { name: "oversized HTTP error stays bounded", write: () => Response.json({
+      messages: gatewayError("E00027"), text: "PRIVATE".repeat(350_000),
+    }, { status: 500 }), expected: "completion_unknown", diagnostics: { stage: "http_response", httpStatus: 500 } },
+    { name: "output validation retains the approved credit reference", write: () => Response.json({
+      messages: ok, transactionResponse: { responseCode: "1", transId: "90001", errors: null, authCode: "PRIVATE" },
+    }), expected: "completion_unknown", transactionId: "90001",
+      diagnostics: { stage: "projection", transactionResponseCode: "1", transactionId: "90001" } },
     { name: "processing error is inconclusive", write: transactionError("3", "0", "57"), expected: "completion_unknown" },
     { name: "inconclusive processing error still returns its ID", write: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
-    { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown" },
-    { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown" },
+    { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown", diagnostics: { stage: "fetch" } },
+    { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001", responseCode: "4" },
     { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
     { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
@@ -333,6 +357,10 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     requests.length = 0;
     const transactionId = String(10001 + index);
     const result = await call(transactionId);
+    if (row.diagnostics) {
+      assert.deepEqual(result.error?.diagnostics, row.diagnostics, row.name);
+      assert.equal(result.error.phase, row.lookup ? "preflight" : "write", row.name);
+    }
     if (row.expected === "not_submitted") {
       assert.equal(result.status, row.expected, row.name);
       assert.equal(result.error.code, row.code, row.name);
@@ -360,6 +388,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     assert.equal(replay.replayed, true, row.name);
     assert.deepEqual(replay.receipt, result.receipt, row.name);
     assert.equal(replay.result, undefined, row.name);
+    assert.equal(replay.error, undefined, row.name);
     assert.deepEqual(requests, row.operation === "charge_profile" ? ["authCaptureTransaction"] : ["lookup", "refundTransaction"], row.name);
   }
 });
