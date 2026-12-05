@@ -157,7 +157,15 @@ export default defineApp(requirements, async (evaluation) => {
         if (!(error instanceof NotSubmittedError)) throw error;
         return { status: 'not_submitted', error: { code: error.code, message: error.message } };
       });
-      return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}), ...(failure ? { error: failure } : {}) });
+      const error = failure && 'receipt' in receipt && receipt.receipt.state === 'completion_unknown' &&
+        failure.code !== 'completion_unknown' ? {
+          code: 'completion_unknown',
+          message: 'The write outcome could not be confirmed. Reconcile it before another submission.',
+          phase: failure.phase,
+          ...(failure.diagnostics ? { diagnostics: failure.diagnostics } : {}),
+          cause: { code: failure.code, ...(failure.providerCode ? { providerCode: failure.providerCode } : {}) },
+        } : failure;
+      return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}), ...(error ? { error } : {}) });
     }),
   }, {
     title: 'Authorize.net MCP',

@@ -260,6 +260,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     transactionId?: string;
     responseCode?: string;
     diagnostics?: Record<string, unknown>;
+    cause?: { code: string; providerCode?: string };
   };
   const fixtures: Fixture[] = [
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
@@ -271,8 +272,10 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00007" } },
     { name: "credential error does not release a charge claim", operation: "charge_profile", write: () => Response.json({
       messages: gatewayError("E00007"), transactionResponse: { responseCode: "1", transId: "90001" },
-    }), expected: "completion_unknown" },
-    { name: "bare HTTP 401 is inconclusive", write: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
+    }), expected: "completion_unknown", cause: { code: "credentials_rejected", providerCode: "E00007" },
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00007", transactionResponseCode: "1", transactionId: "90001" } },
+    { name: "bare HTTP 401 is inconclusive", write: () => new Response(null, { status: 401 }), expected: "completion_unknown",
+      cause: { code: "credentials_rejected" }, diagnostics: { stage: "http_response", httpStatus: 401 } },
     { name: "PRA decline with no ID", write: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
     { name: "PRA decline with an ID", write: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
     { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54",
@@ -391,6 +394,14 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     }
 
     assert.equal(result.receipt.state, row.expected, row.name);
+    if (row.expected === "completion_unknown" && result.error) {
+      assert.equal(result.error.code, "completion_unknown", row.name);
+    }
+    if (row.cause) {
+      assert.deepEqual(result.error?.cause, row.cause, row.name);
+      assert.equal(result.error.providerCode, undefined, row.name);
+      assert.match(result.error.message, /outcome could not be confirmed/, row.name);
+    }
     assert.equal(result.receipt.providerCode, row.code, row.name);
     const transactionResponse = row.transactionId
       ? { transId: row.transactionId, ...(row.responseCode ? { responseCode: row.responseCode } : {}) }
