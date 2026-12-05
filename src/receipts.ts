@@ -1,9 +1,14 @@
 import type { Sql } from "apps";
+import type { ErrorCode } from "./client.js";
 
 export type ReceiptState = "in_flight" | "succeeded" | "provider_error" | "completion_unknown";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Receipt = { key: string; fingerprint: string; state: ReceiptState; providerCode?: string; createdAt: number; updatedAt: number };
-export class NotSubmittedError extends Error {}
+export class NotSubmittedError extends Error {
+  constructor(message: string, readonly code: ErrorCode = "invalid_input") {
+    super(message);
+  }
+}
 
 export interface ReceiptStore {
   // Claim and lookup must be atomic across concurrent calls.
@@ -66,7 +71,9 @@ function safeProviderCode(code: unknown): string | undefined {
   return typeof code === "string" && /^(?:[EI]\d{5}|\d{1,8})$/.test(code) ? code : undefined;
 }
 
-export type DefinitiveOutcome = { status: "succeeded" } | { status: "provider_error"; definitive: true; providerCode?: string };
+export type MutationOutcome =
+  | { status: "succeeded" | "completion_unknown" }
+  | { status: "provider_error"; definitive: true; providerCode?: string };
 
 export async function runReceiptedMutation(options: {
   store: ReceiptStore;
@@ -75,7 +82,7 @@ export async function runReceiptedMutation(options: {
   operation: string;
   // Validate and normalize the operation schema before entry.
   normalizedInput: Json;
-  invoke(): Promise<DefinitiveOutcome>;
+  invoke(): Promise<MutationOutcome>;
 }): Promise<{ receipt: Receipt; replayed: boolean }> {
   const { store, scope, operation } = options;
   if (scope.environment !== "sandbox" && scope.environment !== "production") {

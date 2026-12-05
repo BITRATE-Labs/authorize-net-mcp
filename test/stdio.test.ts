@@ -68,6 +68,14 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     const write = await client.callTool({ name: 'write', arguments: deletion });
     assert.equal(write.isError ?? false, false, JSON.stringify(write.structuredContent));
     assert.partialDeepStrictEqual(write.structuredContent, { environment: 'production', operation: deletion.operation });
+    const heldRefund = await client.callTool({ name: 'write', arguments: {
+      operation: 'refund_transaction', args: { transactionId: '10001', amount: '1.25' },
+    } });
+    assert.equal(heldRefund.isError ?? false, false);
+    assert.partialDeepStrictEqual(heldRefund.structuredContent, {
+      result: { transactionResponse: { responseCode: '4', transId: '90001' } },
+    });
+    assert.doesNotMatch(JSON.stringify(heldRefund), /hidden refund authorization/);
   } catch (error) {
     if (diagnostics) context.diagnostic(diagnostics);
     throw error;

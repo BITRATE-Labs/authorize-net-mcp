@@ -112,33 +112,45 @@ export default defineApp(requirements, async (evaluation) => {
       if (account.method !== environment || account.id !== original.id || currentGeneration !== generation) {
         throw new Error('Merchant connection changed. Start a new write request.');
       }
+      const isRefund = operation === 'refund_transaction' || operation === 'paypal_refund';
       let result: Record<string, unknown> | undefined;
       const receipt = await runReceiptedMutation({
         store: createSqlReceiptStore(ctx.sql),
         scope: { callerId: account.id, accountId: account.id, environment },
         operation, normalizedInput: z.json().parse(args),
         invoke: async () => {
+          let dispatched = false;
           try {
             result = await createClient({
               environment, apiLoginId: account.fields.apiLoginId,
               transactionKey: account.fields.transactionKey, fetch: ctx.fetch,
               signal: ctx.signal, allowWrites: true,
+              onWriteDispatch: () => { dispatched = true; },
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
             }).execute(getOperation(operation), args);
+            const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
+            if (isRefund && String(transaction?.responseCode) === '4') {
+              return { status: 'completion_unknown' };
+            }
             return { status: 'succeeded' };
           } catch (error) {
-            if (error instanceof ClientError && error.code === 'invalid_input') {
-              throw new NotSubmittedError(error.message);
+            const refundAuthRejected = isRefund && error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
+            if (!dispatched || refundAuthRejected) {
+              if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
+              throw new NotSubmittedError('The operation failed before dispatch.');
             }
             if (error instanceof ClientError && error.code === 'provider_rejected') {
               return { status: 'provider_error', definitive: true, providerCode: error.providerCode };
+            }
+            if (error instanceof ClientError && error.code === 'completion_unknown' && error.providerTransactionId) {
+              result = { transactionResponse: { transId: error.providerTransactionId } };
             }
             throw error;
           }
         },
       }).catch((error: unknown) => {
         if (!(error instanceof NotSubmittedError)) throw error;
-        return { status: 'not_submitted', error: { code: 'invalid_input', message: error.message } };
+        return { status: 'not_submitted', error: { code: error.code, message: error.message } };
       });
       return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}) });
     }),

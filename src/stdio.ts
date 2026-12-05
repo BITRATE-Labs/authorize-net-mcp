@@ -26,7 +26,12 @@ async function toolResult(run: () => Promise<Record<string, unknown>> | Record<s
     return response(await run());
   } catch (error) {
     const detail = error instanceof ClientError
-      ? { code: error.code, message: error.message, ...(error.providerCode ? { providerCode: error.providerCode } : {}) }
+      ? {
+          code: error.code,
+          message: error.message,
+          ...(error.providerCode ? { providerCode: error.providerCode } : {}),
+          ...(error.providerTransactionId ? { providerTransactionId: error.providerTransactionId } : {}),
+        }
       : { code: 'invalid_input', message: 'Check the operation and its input schema.' };
     return { ...response({ environment, error: detail }), isError: true };
   }
@@ -43,7 +48,7 @@ function merchantClient(signal: AbortSignal, allowWrites = false) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: 'authorize-net-mcp', version: '0.4.1' });
+  const server = new McpServer({ name: 'authorize-net-mcp', version: '0.4.2' });
 
   server.registerTool('list_operations', {
     description: 'List Authorize.net operations and their availability.',

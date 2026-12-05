@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createAppHandler, hostContext, isolatedCacheSession, type HostContext } from "apps/host";
 import app from "../index.js";
-import { createSqlReceiptStore, runReceiptedMutation, type ReceiptSql, type DefinitiveOutcome } from "../src/receipts.js";
+import { createSqlReceiptStore, runReceiptedMutation, type ReceiptSql, type MutationOutcome } from "../src/receipts.js";
 
 const path = "migrations/0001_operation_receipts.sql";
 const migration = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -209,7 +209,7 @@ test("only definitive provider errors persist sanitized codes", async () => {
       invoke: async () => ({ status: "provider_error", definitive: true, providerCode: "private customer name" }) });
     assert.equal(unsafe.receipt.providerCode, undefined);
     const ambiguous = await runReceiptedMutation({ store, scope, operation: "cancel", normalizedInput: {},
-      invoke: async () => ({ status: "provider_error" } as DefinitiveOutcome) });
+      invoke: async () => ({ status: "provider_error" } as MutationOutcome) });
     assert.equal(ambiguous.receipt.state, "completion_unknown");
     await assert.rejects(store.finish(ambiguous.receipt.key, "succeeded"), /invariant/);
     assert.equal((await runReceiptedMutation({ store, scope, operation: "cancel", normalizedInput: {},
@@ -228,4 +228,138 @@ test("invalid input fails before reservation or transmission", async () => {
     assert.equal(calls, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM operation_receipts").get()!.n, 0);
   } finally { db.close(); }
+});
+
+test("refund receipts distinguish preflight errors, gateway rejections and unknown outcomes", async (context) => {
+  const { db, storage } = database();
+  context.after(() => db.close());
+  const ok = { resultCode: "Ok" };
+  const gatewayError = (code: string) => ({ resultCode: "Error", message: [{ code }] });
+  const original = {
+    transactionStatus: "settledSuccessfully",
+    transactionType: "authCaptureTransaction",
+    settleAmount: "9.95",
+    payment: { creditCard: { cardNumber: "XXXX0001" } },
+  };
+  const approved = () => Response.json({
+    messages: ok, transactionResponse: { responseCode: "1", transId: "90001", authCode: "PRIVATE" },
+  });
+  const transactionError = (responseCode: string, transId: string, errorCode: string | number) => () => Response.json({
+    messages: gatewayError("E00027"),
+    transactionResponse: { responseCode, transId, errors: [{ errorCode, errorText: "PRIVATE" }] },
+  });
+  const lostResponse = () => { throw new Error("PRIVATE"); };
+  const unreadable = () => new Response("not JSON");
+  type Fixture = {
+    name: string;
+    lookup?: (id: string) => Response;
+    operation?: "charge_profile";
+    write?: () => Response;
+    expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
+    code?: string;
+    transactionId?: string;
+    responseCode?: string;
+  };
+  const fixtures: Fixture[] = [
+    { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable" },
+    { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response" },
+    { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
+    { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
+    { name: "gateway rejects refund", write: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
+    { name: "gateway rejects credentials after dispatch", write: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected" },
+    { name: "credential error does not release a charge claim", operation: "charge_profile", write: () => Response.json({
+      messages: gatewayError("E00007"), transactionResponse: { responseCode: "1", transId: "90001" },
+    }), expected: "completion_unknown" },
+    { name: "bare HTTP 401 is inconclusive", write: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
+    { name: "PRA decline with no ID", write: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
+    { name: "PRA decline with an ID", write: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
+    { name: "credit is ineligible", write: transactionError("3", "0", "54"), expected: "provider_error", code: "54" },
+    { name: "numeric ineligibility reason", write: transactionError("3", "0", 54), expected: "provider_error", code: "54" },
+    { name: "generic failure has no transaction reason", write: () => Response.json({ messages: gatewayError("E00027") }), expected: "completion_unknown" },
+    { name: "processing error is inconclusive", write: transactionError("3", "0", "57"), expected: "completion_unknown" },
+    { name: "inconclusive processing error still returns its ID", write: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
+    { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown" },
+    { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown" },
+    { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001", responseCode: "4" },
+    { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
+    { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "credential error conflicts with a held refund", write: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "malformed decline code", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },
+    { name: "PRA approval", write: approved, expected: "succeeded" },
+  ];
+  let fixture: Fixture;
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    const body = await new Response(init.body).json();
+    if (body.getTransactionDetailsRequest) {
+      requests.push("lookup");
+      const { transId } = body.getTransactionDetailsRequest;
+      return fixture.lookup?.(transId) ?? Response.json({ messages: ok, transaction: { ...original, transId } });
+    }
+    const { transactionType } = body.createTransactionRequest.transactionRequest;
+    requests.push(transactionType);
+    assert.equal(transactionType, fixture.operation === "charge_profile" ? "authCaptureTransaction" : "refundTransaction");
+    assert.ok(fixture.write);
+    return fixture.write();
+  });
+
+  const { cache } = isolatedCacheSession(async () => ({
+    ok: true, value: { entry: { value: "generation", version: "v1", freshUntil: Date.now() + 60_000, staleUntil: Date.now() + 60_000 }, lease: null },
+  }));
+  const handler = createAppHandler(app);
+  const requirements = await handler(new Request("https://executor.invalid/", {
+    method: "POST", body: JSON.stringify({ operation: "requirements" }),
+  }), hostContext({ app: {} }));
+  const { value } = await requirements.json();
+  const call = async (transactionId: string, amount = "1.25") => {
+    const input = fixture.operation === "charge_profile"
+      ? { operation: fixture.operation, args: { amount, customerProfileId: transactionId, customerPaymentProfileId: "12345" } }
+      : { operation: "refund_transaction", args: { transactionId, amount } };
+    const response = await handler(new Request("https://executor.invalid/", {
+      method: "POST", body: JSON.stringify({ operation: "call", kind: "mutation", tool: "write", input }),
+    }), { ...hostContext({ app: {}, user: { merchant: {
+      id: "acc_fixture", method: "production", generation: 1,
+      fields: { apiLoginId: "fixture", transactionKey: "fixture-key" },
+      provider: value.accounts.user.merchant.definition,
+    } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.doesNotMatch(text, /PRIVATE/);
+    return JSON.parse(text).value;
+  };
+
+  for (const [index, row] of fixtures.entries()) {
+    fixture = row;
+    requests.length = 0;
+    const transactionId = String(10001 + index);
+    const result = await call(transactionId);
+    if (row.expected === "not_submitted") {
+      assert.equal(result.status, row.expected, row.name);
+      assert.equal(result.error.code, row.code, row.name);
+      assert.equal(result.receipt, undefined, row.name);
+      const initialRequests = row.write ? ["lookup", "refundTransaction"] : ["lookup"];
+      assert.deepEqual(requests, initialRequests, row.name);
+
+      fixture = { name: "preflight or credentials recover", write: approved, expected: "succeeded" };
+      const recovered = await call(transactionId);
+      assert.equal(recovered.receipt.state, "succeeded", row.name);
+      assert.equal(recovered.replayed, false, row.name);
+      assert.deepEqual(requests, [...initialRequests, "lookup", "refundTransaction"], row.name);
+      continue;
+    }
+
+    assert.equal(result.receipt.state, row.expected, row.name);
+    assert.equal(result.receipt.providerCode, row.code, row.name);
+    const transactionResponse = row.transactionId
+      ? { transId: row.transactionId, ...(row.responseCode ? { responseCode: row.responseCode } : {}) }
+      : undefined;
+    assert.deepEqual(result.result?.transactionResponse, row.expected === "succeeded"
+      ? { responseCode: "1", transId: "90001" }
+      : transactionResponse, row.name);
+    const replay = await call(transactionId);
+    assert.equal(replay.replayed, true, row.name);
+    assert.deepEqual(replay.receipt, result.receipt, row.name);
+    assert.equal(replay.result, undefined, row.name);
+    assert.deepEqual(requests, row.operation === "charge_profile" ? ["authCaptureTransaction"] : ["lookup", "refundTransaction"], row.name);
+  }
 });

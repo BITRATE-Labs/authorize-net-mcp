@@ -71,7 +71,7 @@ The catalog accounts for 53 gateway request envelopes and every documented Webho
 
 Write operations cover saved-profile payments, capture, void and refund, fraud decisions, supported PayPal continuations, ARB, CIM metadata and webhook management. Availability depends on merchant capabilities. Fresh card or bank data, wallet payloads and form tokens belong in a protected payment flow. See [hosted payment handoffs](docs/hosted.md) and [coverage and verification](docs/coverage.md).
 
-Executor stores a receipt fingerprint before dispatch. Equivalent normalized input for the same linked account returns the receipt. A `not_submitted` result means the write failed preflight and can be submitted after the stated issue is corrected. If a receipt reports `completion_unknown`, inspect the provider using the exact object references before resubmitting.
+Executor stores a receipt fingerprint before dispatch. Equivalent normalized input for the same linked account returns the receipt. A `not_submitted` result means the connector failed before sending the write or the gateway explicitly rejected authentication before processing a refund. A definitive refund rejection is recorded as `provider_error` and bound to the exact request. Equivalent requests replay that outcome, even if the reason for rejection later clears. A successful refund receipt requires gateway approval and a credit ID. A held refund can settle later and is returned with its status and credit ID. If a receipt reports `completion_unknown`, reconcile using the returned credit ID when available or the original transaction ID. Save any returned credit ID because a receipt replay does not repeat the gateway result.
 
 ## Development
 

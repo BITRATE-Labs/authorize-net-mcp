@@ -20,6 +20,16 @@ globalThis.fetch = async (url, options) => {
     return Response.json({ messages: ok, transaction: {
       transId: args.transId, transactionStatus: 'settledSuccessfully', settleAmount: '5.99',
       billTo: { email: 'hidden@example.invalid' },
+      ...(args.transId === '10001' ? {
+        transactionType: 'authCaptureTransaction', payment: { creditCard: { cardNumber: 'XXXX0001' } },
+      } : {}),
+    } });
+  }
+  if (name === 'createTransactionRequest') {
+    assert.equal(args.transactionRequest.transactionType, 'refundTransaction');
+    assert.equal(args.transactionRequest.refTransId, '10001');
+    return Response.json({ messages: ok, transactionResponse: {
+      responseCode: '4', transId: '90001', authCode: 'hidden refund authorization',
     } });
   }
   assert.equal(name, 'ARBGetSubscriptionRequest');
