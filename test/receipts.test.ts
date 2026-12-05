@@ -264,7 +264,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
     { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
     { name: "gateway rejects refund", refund: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
-    { name: "gateway rejects credentials after dispatch", refund: () => Response.json({ messages: gatewayError("E00007") }), expected: "provider_error", code: "E00007" },
+    { name: "gateway rejects credentials after dispatch", refund: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected" },
     { name: "bare HTTP 401 is inconclusive", refund: () => new Response(null, { status: 401 }), expected: "completion_unknown" },
     { name: "PRA decline with no ID", refund: transactionError("2", "0", "2"), expected: "provider_error", code: "2" },
     { name: "PRA decline with an ID", refund: transactionError("2", "90001", "2"), expected: "provider_error", code: "2" },
@@ -328,13 +328,14 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       assert.equal(result.status, row.expected, row.name);
       assert.equal(result.error.code, row.code, row.name);
       assert.equal(result.receipt, undefined, row.name);
-      assert.deepEqual(requests, ["lookup"], row.name);
+      const initialRequests = row.refund ? ["lookup", "refundTransaction"] : ["lookup"];
+      assert.deepEqual(requests, initialRequests, row.name);
 
-      fixture = { name: "lookup recovers", refund: approved, expected: "succeeded" };
+      fixture = { name: "preflight or credentials recover", refund: approved, expected: "succeeded" };
       const recovered = await call(transactionId);
       assert.equal(recovered.receipt.state, "succeeded", row.name);
       assert.equal(recovered.replayed, false, row.name);
-      assert.deepEqual(requests, ["lookup", "lookup", "refundTransaction"], row.name);
+      assert.deepEqual(requests, [...initialRequests, "lookup", "refundTransaction"], row.name);
       continue;
     }
 

@@ -129,13 +129,13 @@ export default defineApp(requirements, async (evaluation) => {
             }).execute(getOperation(operation), args);
             return { status: 'succeeded' };
           } catch (error) {
-            if (!dispatched) {
+            const gatewayAuthRejected = error instanceof ClientError &&
+              error.code === 'credentials_rejected' && error.providerCode !== undefined;
+            if (!dispatched || gatewayAuthRejected) {
               if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
               throw new NotSubmittedError('The operation failed before dispatch.');
             }
-            if (error instanceof ClientError &&
-                (error.code === 'provider_rejected' ||
-                  (error.code === 'credentials_rejected' && error.providerCode !== undefined))) {
+            if (error instanceof ClientError && error.code === 'provider_rejected') {
               return { status: 'provider_error', definitive: true, providerCode: error.providerCode };
             }
             if (error instanceof ClientError && error.code === 'completion_unknown' && error.providerTransactionId) {
