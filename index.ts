@@ -112,6 +112,7 @@ export default defineApp(requirements, async (evaluation) => {
       if (account.method !== environment || account.id !== original.id || currentGeneration !== generation) {
         throw new Error('Merchant connection changed. Start a new write request.');
       }
+      const isRefund = operation === 'refund_transaction' || operation === 'paypal_refund';
       let result: Record<string, unknown> | undefined;
       const receipt = await runReceiptedMutation({
         store: createSqlReceiptStore(ctx.sql),
@@ -127,10 +128,13 @@ export default defineApp(requirements, async (evaluation) => {
               onWriteDispatch: () => { dispatched = true; },
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
             }).execute(getOperation(operation), args);
+            const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
+            if (isRefund && String(transaction?.responseCode) === '4') {
+              return { status: 'completion_unknown' };
+            }
             return { status: 'succeeded' };
           } catch (error) {
-            const refundAuthRejected = (operation === 'refund_transaction' || operation === 'paypal_refund') &&
-              error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
+            const refundAuthRejected = isRefund && error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
             if (!dispatched || refundAuthRejected) {
               if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
               throw new NotSubmittedError('The operation failed before dispatch.');

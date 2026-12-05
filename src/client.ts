@@ -118,7 +118,7 @@ function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
   if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
     throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
   }
-  if (approvedEnvelope && responseCode === "1" && transId) return result;
+  if (approvedEnvelope && transId && (responseCode === "1" || responseCode === "4")) return result;
   throw uncertain(true, transId);
 }
 

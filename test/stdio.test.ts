@@ -71,9 +71,9 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     const heldRefund = await client.callTool({ name: 'write', arguments: {
       operation: 'refund_transaction', args: { transactionId: '10001', amount: '1.25' },
     } });
-    assert.equal(heldRefund.isError, true);
+    assert.equal(heldRefund.isError ?? false, false);
     assert.partialDeepStrictEqual(heldRefund.structuredContent, {
-      error: { code: 'completion_unknown', providerTransactionId: '90001' },
+      result: { transactionResponse: { responseCode: '4', transId: '90001' } },
     });
     assert.doesNotMatch(JSON.stringify(heldRefund), /hidden refund authorization/);
   } catch (error) {

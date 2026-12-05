@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createAppHandler, hostContext, isolatedCacheSession, type HostContext } from "apps/host";
 import app from "../index.js";
-import { createSqlReceiptStore, runReceiptedMutation, type ReceiptSql, type DefinitiveOutcome } from "../src/receipts.js";
+import { createSqlReceiptStore, runReceiptedMutation, type ReceiptSql, type MutationOutcome } from "../src/receipts.js";
 
 const path = "migrations/0001_operation_receipts.sql";
 const migration = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -209,7 +209,7 @@ test("only definitive provider errors persist sanitized codes", async () => {
       invoke: async () => ({ status: "provider_error", definitive: true, providerCode: "private customer name" }) });
     assert.equal(unsafe.receipt.providerCode, undefined);
     const ambiguous = await runReceiptedMutation({ store, scope, operation: "cancel", normalizedInput: {},
-      invoke: async () => ({ status: "provider_error" } as DefinitiveOutcome) });
+      invoke: async () => ({ status: "provider_error" } as MutationOutcome) });
     assert.equal(ambiguous.receipt.state, "completion_unknown");
     await assert.rejects(store.finish(ambiguous.receipt.key, "succeeded"), /invariant/);
     assert.equal((await runReceiptedMutation({ store, scope, operation: "cancel", normalizedInput: {},
@@ -258,6 +258,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
     code?: string;
     transactionId?: string;
+    responseCode?: string;
   };
   const fixtures: Fixture[] = [
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable" },
@@ -279,7 +280,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "inconclusive processing error still returns its ID", write: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
     { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown" },
     { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown" },
-    { name: "held refund is not approved", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
+    { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001", responseCode: "4" },
     { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
     { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
     { name: "credential error conflicts with a held refund", write: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
@@ -349,7 +350,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
 
     assert.equal(result.receipt.state, row.expected, row.name);
     assert.equal(result.receipt.providerCode, row.code, row.name);
-    const transactionResponse = row.transactionId ? { transId: row.transactionId } : undefined;
+    const transactionResponse = row.transactionId
+      ? { transId: row.transactionId, ...(row.responseCode ? { responseCode: row.responseCode } : {}) }
+      : undefined;
     assert.deepEqual(result.result?.transactionResponse, row.expected === "succeeded"
       ? { responseCode: "1", transId: "90001" }
       : transactionResponse, row.name);

@@ -71,7 +71,9 @@ function safeProviderCode(code: unknown): string | undefined {
   return typeof code === "string" && /^(?:[EI]\d{5}|\d{1,8})$/.test(code) ? code : undefined;
 }
 
-export type DefinitiveOutcome = { status: "succeeded" } | { status: "provider_error"; definitive: true; providerCode?: string };
+export type MutationOutcome =
+  | { status: "succeeded" | "completion_unknown" }
+  | { status: "provider_error"; definitive: true; providerCode?: string };
 
 export async function runReceiptedMutation(options: {
   store: ReceiptStore;
@@ -80,7 +82,7 @@ export async function runReceiptedMutation(options: {
   operation: string;
   // Validate and normalize the operation schema before entry.
   normalizedInput: Json;
-  invoke(): Promise<DefinitiveOutcome>;
+  invoke(): Promise<MutationOutcome>;
 }): Promise<{ receipt: Receipt; replayed: boolean }> {
   const { store, scope, operation } = options;
   if (scope.environment !== "sandbox" && scope.environment !== "production") {
