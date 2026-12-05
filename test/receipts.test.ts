@@ -267,7 +267,8 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
     { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
     { name: "gateway rejects refund", write: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
-    { name: "gateway rejects credentials after dispatch", write: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected" },
+    { name: "gateway rejects credentials after dispatch", write: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected",
+      diagnostics: { stage: "gateway", httpStatus: 200, gatewayCode: "E00007" } },
     { name: "credential error does not release a charge claim", operation: "charge_profile", write: () => Response.json({
       messages: gatewayError("E00007"), transactionResponse: { responseCode: "1", transId: "90001" },
     }), expected: "completion_unknown" },
