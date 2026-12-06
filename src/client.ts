@@ -9,6 +9,7 @@ const hosts: Record<Environment, string> = {
 };
 
 const maxResponseBytes = 2 * 1024 * 1024;
+const errorBodyTimeoutMs = 1_000;
 const maxRequestBytes = 64 * 1024;
 const maxResultBytes = 128 * 1024;
 const restPath = /^\/rest\/v1\/(?:eventtypes|webhooks(?:\/[a-f0-9-]{36}(?:\/pings)?)?|notifications(?:\/[a-f0-9-]{36})?)(?:\?[^#]*)?$/i;
@@ -20,7 +21,21 @@ export type ErrorCode =
   | "invalid_input" | "unavailable" | "write_disabled" | "provider_rejected"
   | "credentials_rejected" | "provider_unavailable" | "invalid_response" | "completion_unknown";
 
+type GatewayEvidence = {
+  gatewayCode?: string;
+  transactionResponseCode?: string;
+  transactionErrorCodes?: string[];
+  transactionId?: string;
+};
+type FailureDiagnostics = GatewayEvidence & {
+  stage: "fetch" | "http_response" | "decode" | "gateway" | "projection";
+  httpStatus?: number;
+  unverifiedGateway?: GatewayEvidence;
+};
+
 export class ClientError extends Error {
+  diagnostics?: FailureDiagnostics;
+
   constructor(
     readonly code: ErrorCode,
     message: string,
@@ -29,6 +44,20 @@ export class ClientError extends Error {
   ) {
     super(providerCode ? `${message} [${providerCode}]` : message);
     this.name = "ClientError";
+  }
+
+  withDiagnostics(diagnostics: FailureDiagnostics): this {
+    this.diagnostics = diagnostics;
+    return this;
+  }
+
+  details() {
+    return {
+      code: this.code, message: this.message,
+      ...(this.providerCode ? { providerCode: this.providerCode } : {}),
+      ...(this.providerTransactionId ? { providerTransactionId: this.providerTransactionId } : {}),
+      ...(this.diagnostics ? { diagnostics: this.diagnostics } : {}),
+    };
   }
 }
 
@@ -52,26 +81,29 @@ function encode(value: unknown): string {
   return body;
 }
 
-async function decode(response: Response): Promise<unknown> {
+async function decode(response: Response, signal?: AbortSignal): Promise<unknown> {
   if (response.status === 204 || response.body === null) return {};
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   let json = "";
   let bytes = 0;
   try {
+    signal?.throwIfAborted();
     while (true) {
       const chunk = await reader.read();
+      signal?.throwIfAborted();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > maxResponseBytes) {
-        await reader.cancel();
-        throw new Error("Response limit exceeded.");
-      }
+      if (bytes > maxResponseBytes) throw new Error("Response limit exceeded.");
       json += decoder.decode(chunk.value, { stream: true });
     }
     json += decoder.decode();
     return json === "" ? {} : JSON.parse(json, preserveProviderNumbers);
   } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -122,11 +154,15 @@ function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
   throw uncertain(true, transId);
 }
 
+function gatewayPayload(body: unknown, requestName?: string): Payload {
+  const envelope = recordOrEmpty(body);
+  const wrapper = requestName ? `${requestName.slice(0, -"Request".length)}Response` : undefined;
+  return wrapper && Object.hasOwn(envelope, wrapper) && !Object.hasOwn(envelope, "messages")
+    ? recordOrEmpty(envelope[wrapper]) : envelope;
+}
+
 function gatewayResult(body: unknown, requestName: string, writes: boolean, refund: boolean): Payload {
-  const envelope = asObject(body);
-  const wrapper = `${requestName.slice(0, -"Request".length)}Response`;
-  const result = Object.hasOwn(envelope, wrapper) && !Object.hasOwn(envelope, "messages")
-    ? asObject(envelope[wrapper]) : envelope;
+  const result = gatewayPayload(body, requestName);
   const messages = asObject(result.messages);
   if (messages.resultCode === "Ok") {
     if (refund) return refundResult(result, true);
@@ -151,6 +187,37 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
   if (!providerCode) throw new Error("Missing gateway error code.");
   if (writes && processingErrorCodes.has(providerCode)) throw uncertain(true);
   throw new ClientError("provider_rejected", "Authorize.net rejected this request.", providerCode);
+}
+
+function recordOrEmpty(value: unknown): Payload {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Payload : {};
+}
+
+function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: string): GatewayEvidence {
+  const result = gatewayPayload(body, requestName);
+  const messages = recordOrEmpty(result.messages);
+  if (messages.resultCode !== "Ok" && messages.resultCode !== "Error") return {};
+  const transaction = recordOrEmpty(result.transactionResponse);
+  const gatewayCode = Array.isArray(messages.message) ? messages.message
+    .map((entry: unknown) => recordOrEmpty(entry).code)
+    .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code)) : undefined;
+  const responseCode = normalizeNumericCode(transaction.responseCode);
+  const transactionErrorCodes = new Set<string>();
+  if (selectedCode && /^\d{1,8}$/.test(selectedCode)) transactionErrorCodes.add(selectedCode);
+  if (Array.isArray(transaction.errors)) {
+    for (const entry of transaction.errors) {
+      const code = normalizeNumericCode(recordOrEmpty(entry).errorCode);
+      if (typeof code === "string" && /^\d{1,8}$/.test(code)) transactionErrorCodes.add(code);
+      if (transactionErrorCodes.size === 8) break;
+    }
+  }
+  const transId = transaction.transId;
+  return {
+    ...(gatewayCode ? { gatewayCode } : {}),
+    ...(typeof responseCode === "string" && /^[1-4]$/.test(responseCode) ? { transactionResponseCode: responseCode } : {}),
+    ...(transactionErrorCodes.size ? { transactionErrorCodes: [...transactionErrorCodes] } : {}),
+    ...(typeof transId === "string" && /^[1-9]\d{0,31}$/.test(transId) ? { transactionId: transId } : {}),
+  };
 }
 
 function uncertain(writes: boolean, providerTransactionId?: string): ClientError {
@@ -179,26 +246,44 @@ export function createClient(config: ClientConfig) {
     try {
       response = await config.fetch(`${origin}${path}`, { ...init, redirect: "manual", signal });
     } catch {
-      throw uncertain(writes);
+      throw uncertain(writes).withDiagnostics({ stage: "fetch" });
     }
 
+    const httpStatus = response.status;
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      if (response.status === 401) {
-        throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.");
+      // Treat an error body as evidence only. An intermediary may have supplied the response.
+      const value = requestName
+        ? await decode(response, AbortSignal.any([signal, AbortSignal.timeout(errorBodyTimeoutMs)])).catch(() => undefined)
+        : undefined;
+      if (!requestName) void response.body?.cancel().catch(() => {});
+      const evidence = gatewayEvidence(value, requestName);
+      const diagnostics = {
+        stage: "http_response" as const, httpStatus,
+        ...(Object.keys(evidence).length ? { unverifiedGateway: evidence } : {}),
+      };
+      if (httpStatus === 401) {
+        throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.").withDiagnostics(diagnostics);
       }
-      if (!requestName && [400, 403, 404, 405, 422].includes(response.status)) {
-        throw new ClientError("provider_rejected", `Authorize.net rejected this request (HTTP ${response.status}).`);
+      if (!requestName && [400, 403, 404, 405, 422].includes(httpStatus)) {
+        throw new ClientError("provider_rejected", `Authorize.net rejected this request (HTTP ${httpStatus}).`).withDiagnostics(diagnostics);
       }
-      throw uncertain(writes);
+      throw uncertain(writes).withDiagnostics(diagnostics);
     }
+
+    let value;
     try {
-      const value = await decode(response);
-      return requestName ? gatewayResult(value, requestName, writes, refund) : value;
-    } catch (error) {
-      if (error instanceof ClientError) throw error;
-      if (writes) throw uncertain(true);
-      throw new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
+      value = await decode(response);
+    } catch {
+      const error = writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
+      throw error.withDiagnostics({ stage: "decode", httpStatus });
+    }
+    if (!requestName) return value;
+    try {
+      return gatewayResult(value, requestName, writes, refund);
+    } catch (failure) {
+      const error = failure instanceof ClientError ? failure
+        : writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
+      throw error.withDiagnostics({ stage: "gateway", httpStatus, ...gatewayEvidence(value, requestName, error.providerCode) });
     }
   }
 
@@ -285,8 +370,10 @@ export function createClient(config: ClientConfig) {
         }
         return projected;
       } catch {
-        if (writes) throw uncertain(true);
-        throw new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
+        const evidence = wire.family === "gateway" ? gatewayEvidence(response) : {};
+        const error = writes ? uncertain(true, evidence.transactionId)
+          : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
+        throw error.withDiagnostics({ stage: "projection", ...evidence });
       }
     },
   };

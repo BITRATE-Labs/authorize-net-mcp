@@ -98,7 +98,7 @@ export default defineApp(requirements, async (evaluation) => {
       return z.json().parse({ environment, ...schedules });
     }),
     write: mutation({
-      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'}`,
+      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'} Failure diagnostics are returned on the first response only.`,
       input: record(json()), output: json(),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       approval: ({ toolInput }) => {
@@ -114,6 +114,7 @@ export default defineApp(requirements, async (evaluation) => {
       }
       const isRefund = operation === 'refund_transaction' || operation === 'paypal_refund';
       let result: Record<string, unknown> | undefined;
+      let failure: (ReturnType<ClientError['details']> & { phase: 'preflight' | 'write' }) | undefined;
       const receipt = await runReceiptedMutation({
         store: createSqlReceiptStore(ctx.sql),
         scope: { callerId: account.id, accountId: account.id, environment },
@@ -134,10 +135,14 @@ export default defineApp(requirements, async (evaluation) => {
             }
             return { status: 'succeeded' };
           } catch (error) {
+            const detail: ReturnType<ClientError['details']> = error instanceof ClientError ? error.details() : {
+              code: dispatched ? 'completion_unknown' : 'invalid_input',
+              message: dispatched ? 'The write outcome could not be confirmed.' : 'The operation failed before dispatch.',
+            };
+            failure = { ...detail, phase: dispatched ? 'write' : 'preflight' };
             const refundAuthRejected = isRefund && error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
             if (!dispatched || refundAuthRejected) {
-              if (error instanceof ClientError) throw new NotSubmittedError(error.message, error.code);
-              throw new NotSubmittedError('The operation failed before dispatch.');
+              throw new NotSubmittedError(detail.message, detail.code);
             }
             if (error instanceof ClientError && error.code === 'provider_rejected') {
               return { status: 'provider_error', definitive: true, providerCode: error.providerCode };
@@ -152,7 +157,15 @@ export default defineApp(requirements, async (evaluation) => {
         if (!(error instanceof NotSubmittedError)) throw error;
         return { status: 'not_submitted', error: { code: error.code, message: error.message } };
       });
-      return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}) });
+      const error = failure && 'receipt' in receipt && receipt.receipt.state === 'completion_unknown' &&
+        failure.code !== 'completion_unknown' ? {
+          code: 'completion_unknown',
+          message: 'The write outcome could not be confirmed. Reconcile it before another submission.',
+          phase: failure.phase,
+          ...(failure.diagnostics ? { diagnostics: failure.diagnostics } : {}),
+          cause: { code: failure.code, ...(failure.providerCode ? { providerCode: failure.providerCode } : {}) },
+        } : failure;
+      return z.json().parse({ environment, operation, ...receipt, ...(result ? { result } : {}), ...(error ? { error } : {}) });
     }),
   }, {
     title: 'Authorize.net MCP',

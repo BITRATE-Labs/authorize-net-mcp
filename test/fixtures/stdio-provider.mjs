@@ -28,6 +28,9 @@ globalThis.fetch = async (url, options) => {
   if (name === 'createTransactionRequest') {
     assert.equal(args.transactionRequest.transactionType, 'refundTransaction');
     assert.equal(args.transactionRequest.refTransId, '10001');
+    if (args.transactionRequest.amount === '2.25') return Response.json({
+      messages: { resultCode: 'Error', message: [{ code: 'E00029', text: 'hidden failure body' }] },
+    }, { status: 400 });
     return Response.json({ messages: ok, transactionResponse: {
       responseCode: '4', transId: '90001', authCode: 'hidden refund authorization',
     } });
