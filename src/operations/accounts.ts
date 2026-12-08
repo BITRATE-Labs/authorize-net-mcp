@@ -104,7 +104,7 @@ export const accounts: readonly Operation[] = [
     reason: 'Requires a secure hosted profile or merchant browser integration. Raw card, bank, wallet and one-time token values cannot be entered through MCP.' }),
   gateway({ id: 'get_customer_payment_profile', title: 'Read a saved payment profile', kind: 'read', request: 'getCustomerPaymentProfileRequest', input: paymentKey,
     build: (a) => ({ customerProfileId: a.customerProfileId, customerPaymentProfileId: a.customerPaymentProfileId, unmaskExpirationDate: false, includeIssuerInfo: false }) }),
-  gateway({ id: 'list_customer_payment_profiles', title: 'Read one bounded page of expiring payment profile references', kind: 'read', request: 'getCustomerPaymentProfileListRequest',
+  gateway({ id: 'list_customer_payment_profiles', title: 'Read one bounded page of expiring payment profiles', kind: 'read', request: 'getCustomerPaymentProfileListRequest',
     input: z.strictObject({ month: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])$/), paging, orderDescending: z.boolean().default(false) }),
     build: (a) => ({ searchType: 'cardsExpiringInMonth', month: a.month, sorting: { orderBy: 'id', orderDescending: a.orderDescending }, paging: a.paging }) }),
   gateway({ id: 'validate_customer_payment_profile', title: 'Validate a saved payment profile. liveMode can create a real authorization, requires approval.', kind: 'write', request: 'validateCustomerPaymentProfileRequest',

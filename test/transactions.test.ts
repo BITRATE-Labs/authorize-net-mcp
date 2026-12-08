@@ -78,15 +78,19 @@ test('split tender and fraud commands cannot override their fixed action', async
 });
 
 
-test('PayPal details preserve buyer metadata and masked numbers while omitting bearer URLs', () => {
+test('PayPal details keep gateway messages and masked numbers while omitting protected response fields', () => {
   const op = transactions.find(operation => operation.id === 'paypal_get_details');
   assert.ok(op?.status === 'available');
-  assert.deepEqual(op.project({ transactionResponse: {
+  const messages = { resultCode: 'Ok', message: [{ code: 'I00001', text: 'Fixture success message' }] };
+  assert.deepEqual(op.project({ messages, transactionResponse: {
     transId: '123', responseCode: '1', accountNumber: 'XXXX0015', authCode: 'SECRET',
+    transHash: 'fixture-hash', transHashSha2: 'fixture-signature', emvResponse: { tlvData: 'fixture-chip-data' },
+    paymentInfo: { tlvData: 'fixture-opaque-data', label: 'fixture-metadata' },
     shipTo: { firstName: 'Private' },
     secureAcceptance: { payerID: 'BUYER123', SecureAcceptanceUrl: 'https://www.paypal.com/?token=secret' },
-  } }, {}), { transactionResponse: {
+  } }, {}), { messages, transactionResponse: {
     transId: '123', responseCode: '1', accountNumber: 'XXXX0015',
+    paymentInfo: { label: 'fixture-metadata' },
     shipTo: { firstName: 'Private' }, secureAcceptance: { payerID: 'BUYER123' },
   } });
 });

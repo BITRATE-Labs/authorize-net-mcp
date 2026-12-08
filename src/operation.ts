@@ -71,9 +71,9 @@ const credentials = new Set([
   "merchantauthentication", "apiloginid", "transactionkey", "signaturekey", "clientkey", "publicclientkey",
   "apikey", "authorization", "password", "secret", "clientsecret", "token", "accesstoken", "refreshtoken",
   "formtoken", "paymenttoken", "networktoken", "paymentnonce", "customerpaymentprofilenonce", "opaquedata",
-  "checkouturl", "redirecturl", "secureacceptanceurl",
+  "checkouturl", "redirecturl", "secureacceptanceurl", "transhash", "transhashsha2",
   "authcode", "cardcode", "securitycode", "cvv", "cvv2", "cvc", "cvc2", "cid", "ccv", "cavv", "cryptogram",
-  "trackdata", "track1", "track2", "track1data", "track2data",
+  "trackdata", "track1", "track2", "track1data", "track2data", "emvresponse", "emvdata", "tlvdata", "customersignature",
   "taxid", "ssn", "driverslicense", "dateofbirth",
 ]);
 const instrumentNumbers = new Set(["cardnumber", "accountnumber", "bankaccountnumber", "routingnumber", "abaroutingnumber", "pan"]);
