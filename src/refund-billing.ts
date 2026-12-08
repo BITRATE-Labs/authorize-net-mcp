@@ -12,6 +12,7 @@ const fieldLimits = {
   'customer.email': 255,
 } as const;
 const email = z.email();
+const wireFields = Object.keys(fieldLimits).filter(isRefundBillingField);
 
 export type RefundBillingField = keyof typeof fieldLimits;
 
@@ -30,7 +31,8 @@ export function requiredRefundBilling(original: Record<string, unknown>, require
   const customer: Record<string, string> = {};
   const billTo: Record<string, string> = {};
   const missing = [];
-  for (const path of required) {
+  // Gateway JSON follows the XSD sequence, regardless of configuration order.
+  for (const path of wireFields.filter(field => required.includes(field))) {
     const parent = path === 'customer.email' ? 'customer' : 'billTo';
     const key = path.slice(parent.length + 1);
     const source = original[parent];

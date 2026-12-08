@@ -118,11 +118,15 @@ test('linked refund copies configured fields from the exact original without put
     ok({ transactionResponse: { responseCode: '1', transId: '77', billTo: { firstName: 'Synthetic' } } }),
   ], {
     allowWrites: true,
-    refundBillingFields: parseRefundBillingFields('billTo.firstName, billTo.zip,, customer.email, billTo.firstName,'),
+    refundBillingFields: parseRefundBillingFields('billTo.zip, customer.email,, billTo.firstName, billTo.zip,'),
   });
   const result = await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
   assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '70' } });
-  assert.deepEqual(JSON.parse(String(calls[1]!.init.body)), { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
+  const request = JSON.parse(String(calls[1]!.init.body));
+  const transaction = request.createTransactionRequest.transactionRequest;
+  assert.deepEqual(Object.keys(transaction), ['transactionType', 'amount', 'payment', 'refTransId', 'customer', 'billTo']);
+  assert.deepEqual(Object.keys(transaction.billTo), ['firstName', 'zip']);
+  assert.deepEqual(request, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
     transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
     refTransId: '70', customer: { email: 'fixture@example.test' }, billTo: { firstName: 'Synthetic', zip: '00000' },
   } } });

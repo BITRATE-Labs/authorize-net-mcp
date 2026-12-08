@@ -116,9 +116,7 @@ export default defineApp(requirements, async (evaluation) => {
       if (account.method !== environment || account.id !== original.id || currentGeneration !== generation) {
         throw new Error('Merchant connection changed. Start a new write request.');
       }
-      if (operation === 'refund_transaction' && account.fields.refundBillingFields !== original.fields.refundBillingFields) {
-        throw new Error('Merchant refund billing requirements changed. Start a new write request.');
-      }
+
       const isRefund = operation === 'refund_transaction' || operation === 'paypal_refund';
       let result: Record<string, unknown> | undefined;
       let failure: (ReturnType<ClientError['details']> & { phase: 'preflight' | 'write' }) | undefined;
