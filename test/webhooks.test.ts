@@ -53,14 +53,14 @@ test('webhook writes bind to approved destination and current state', async () =
   });
 });
 
-test('response projections omit notification payloads and sanitize destination URLs', () => {
+test('webhook reads retain metadata and remove instrument numbers and URL credentials', () => {
   const output = operation('webhook_get_notification').project({
     notificationId: webhookId,
     payload: { accountNumber: 'secret' },
     retryLog: { logs: [{ statusCode: 404, message: 'sensitive destination' }] },
   }, {});
-  assert.deepEqual(output, { notificationId: webhookId, retryLog: { logs: [{ statusCode: 404 }] } });
+  assert.deepEqual(output, { notificationId: webhookId, payload: {}, retryLog: { logs: [{ statusCode: 404, message: 'sensitive destination' }] } });
   assert.deepEqual(operation('webhook_get').project({
     webhookId, name: 'private free text', url: 'https://username:password@merchant.example/webhooks?secret=1#fragment',
-  }, {}), { webhookId, url: expectedUrl });
+  }, {}), { webhookId, name: 'private free text', url: expectedUrl });
 });

@@ -35,7 +35,6 @@ const webhookOutput = {
     }
   },
 } as const;
-const notificationOutput = { notificationId: true, deliveryStatus: true, eventType: true, eventDate: true, webhookId: true } as const;
 
 function checkDestination(destination: string, approvedOrigin?: string): void {
   if (!approvedOrigin) throw new PreflightError('No webhook destination origin is configured on this merchant connection. Configure its approved HTTPS origin before submitting a webhook write.');
@@ -56,16 +55,16 @@ async function currentWebhook(
 export const webhooks: readonly Operation[] = [
   rest({
     id: 'webhook_list_event_types', title: 'List webhook event types', kind: 'read', method: 'GET', route: '/rest/v1/eventtypes',
-    input: z.strictObject({}), build: () => ({ path: '/rest/v1/eventtypes' }), output: { items: [{ name: true }] },
+    input: z.strictObject({}), build: () => ({ path: '/rest/v1/eventtypes' }),
   }),
   rest({
     id: 'webhook_list', title: 'List webhooks', kind: 'read', method: 'GET', route: '/rest/v1/webhooks',
-    input: z.strictObject({}), build: () => ({ path: '/rest/v1/webhooks' }), output: { items: [webhookOutput] },
+    input: z.strictObject({}), build: () => ({ path: '/rest/v1/webhooks' }),
   }),
   rest({
     id: 'webhook_get', title: 'Get webhook', kind: 'read', method: 'GET', route: '/rest/v1/webhooks/{id}',
     input: z.strictObject({ webhookId: id }),
-    build: (args) => ({ path: `/rest/v1/webhooks/${args.webhookId}` }), output: webhookOutput,
+    build: (args) => ({ path: `/rest/v1/webhooks/${args.webhookId}` }),
   }),
   rest({
     id: 'webhook_create', title: 'Create webhook', kind: 'write', method: 'POST', route: '/rest/v1/webhooks',
@@ -111,12 +110,11 @@ export const webhooks: readonly Operation[] = [
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(args)) if (value !== undefined) query.set(key, String(value));
       return { path: `/rest/v1/notifications?${query.toString()}` };
-    }, output: { notifications: [notificationOutput] },
+    },
   }),
   rest({
     id: 'webhook_get_notification', title: 'Get webhook notification history', kind: 'read', method: 'GET', route: '/rest/v1/notifications/{id}',
     input: z.strictObject({ notificationId: id }),
     build: (args) => ({ path: `/rest/v1/notifications/${args.notificationId}` }),
-    output: { ...notificationOutput, retryLog: { logs: [{ statusCode: true, retryStage: true, retryCountInStage: true, retryDate: true }] } },
   }),
 ];

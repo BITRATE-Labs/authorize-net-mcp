@@ -19,7 +19,7 @@ globalThis.fetch = async (url, options) => {
   if (name === 'getTransactionDetailsRequest') {
     return Response.json({ messages: ok, transaction: {
       transId: args.transId, transactionStatus: 'settledSuccessfully', settleAmount: '5.99',
-      billTo: { email: 'hidden@example.invalid' },
+      billTo: { email: 'hidden@example.invalid', ...(args.transId === '10001' ? { firstName: 'Synthetic' } : {}) },
       ...(args.transId === '10001' ? {
         transactionType: 'authCaptureTransaction', payment: { creditCard: { cardNumber: 'XXXX0001' } },
       } : {}),
@@ -28,6 +28,7 @@ globalThis.fetch = async (url, options) => {
   if (name === 'createTransactionRequest') {
     assert.equal(args.transactionRequest.transactionType, 'refundTransaction');
     assert.equal(args.transactionRequest.refTransId, '10001');
+    assert.deepEqual(args.transactionRequest.billTo, { firstName: 'Synthetic' });
     if (args.transactionRequest.amount === '2.25') return Response.json({
       messages: { resultCode: 'Error', message: [{ code: 'E00029', text: 'hidden failure body' }] },
     }, { status: 400 });

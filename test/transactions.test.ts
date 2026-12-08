@@ -78,14 +78,21 @@ test('split tender and fraud commands cannot override their fixed action', async
 });
 
 
-test('transaction projections omit instrument data, buyer details and approval bearer URLs', () => {
+test('PayPal details keep gateway messages and masked numbers while omitting protected response fields', () => {
   const op = transactions.find(operation => operation.id === 'paypal_get_details');
   assert.ok(op?.status === 'available');
-  assert.deepEqual(op.project({ transactionResponse: {
+  const messages = { resultCode: 'Ok', message: [{ code: 'I00001', text: 'Fixture success message' }] };
+  assert.deepEqual(op.project({ messages, transactionResponse: {
     transId: '123', responseCode: '1', accountNumber: 'XXXX0015', authCode: 'SECRET',
+    transHash: 'fixture-hash', transHashSha2: 'fixture-signature', emvResponse: { tlvData: 'fixture-chip-data' },
+    paymentInfo: { tlvData: 'fixture-opaque-data', label: 'fixture-metadata' },
     shipTo: { firstName: 'Private' },
     secureAcceptance: { payerID: 'BUYER123', SecureAcceptanceUrl: 'https://www.paypal.com/?token=secret' },
-  } }, {}), { transactionResponse: { transId: '123', responseCode: '1', secureAcceptance: { payerID: 'BUYER123' } } });
+  } }, {}), { messages, transactionResponse: {
+    transId: '123', responseCode: '1', accountNumber: 'XXXX0015',
+    paymentInfo: { label: 'fixture-metadata' },
+    shipTo: { firstName: 'Private' }, secureAcceptance: { payerID: 'BUYER123' },
+  } });
 });
 
 
@@ -100,7 +107,7 @@ test('PayPal continuations reject amount overrides and require matching trusted 
     assert.throws(() => op.input.parse({ ...args, amount: '99.00' }));
     const original = { transId: '123', transactionType: originalType };
     const paypal = { transId: '123', accountType: 'PayPal', responseCode: '1', secureAcceptance: { payerID: 'BUYER123' } };
-    assert.deepEqual(await op.build(args, context(original, paypal)), {
+    assert.deepEqual(await op.build(args, { ...context(original, paypal), refundBillingFields: ['billTo.firstName'] }), {
       transactionRequest: { transactionType: wireType, payment: { payPal: { payerID: 'BUYER123' } }, refTransId: '123' },
     });
     for (const evidence of [
@@ -122,7 +129,7 @@ test('PayPal capture, void and refund require provider instrument proof and exac
   ] as const) {
     const op = operation(id);
     const args = op.input.parse({ transactionId: '123', ...(id === 'paypal_void' ? {} : { amount: '4.25' }) });
-    assert.deepEqual(await op.build(args, context(original, paypal)), {
+    assert.deepEqual(await op.build(args, { ...context(original, paypal), refundBillingFields: ['billTo.firstName'] }), {
       transactionRequest: { transactionType: wireType, ...(id === 'paypal_void' ? {} : { amount: '4.25' }), refTransId: '123' },
     });
     await assert.rejects(() => op.build(args, context(original, { ...paypal, accountType: 'Visa' })));

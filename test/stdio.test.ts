@@ -27,6 +27,7 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     cwd,
     env: {
       AUTHORIZE_NET_ENVIRONMENT: 'production',
+      AUTHORIZE_NET_REFUND_BILLING_FIELDS: 'billTo.firstName',
       ...env,
     },
     stderr: 'pipe',
@@ -53,8 +54,9 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     } });
     assert.deepEqual(read.structuredContent, {
       environment: 'production', operation: 'get_transaction',
-      result: { transaction: { transId: '12', transactionStatus: 'settledSuccessfully', settleAmount: '5.99' },
-        currency: { code: null, source: 'Not supplied by this reporting response' },
+      result: { messages: { resultCode: 'Ok', message: [{ code: 'I00001' }] },
+        transaction: { transId: '12', transactionStatus: 'settledSuccessfully', settleAmount: '5.99', billTo: { email: 'hidden@example.invalid' } },
+        currency: { code: null, source: 'No top-level currency code supplied by this reporting response' },
         coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' },
     });
     const schedule = await client.callTool({ name: 'get_subscription_schedules', arguments: { subscriptionIds: ['1', '2'] } });
@@ -91,6 +93,19 @@ test('standard MCP stdio client discovers and calls production reads and writes'
   } finally {
     await client.close();
   }
+});
+
+test('standalone server rejects an invalid refund billing setting before opening a transport', { timeout: 10000 }, async () => {
+  const child = spawn(process.execPath, args, {
+    cwd, env: { ...process.env, ...env, AUTHORIZE_NET_REFUND_BILLING_FIELDS: 'invalid-field-fixture' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
+  const [code] = await once(child, 'close', { signal: AbortSignal.timeout(5000) });
+  assert.equal(code, 1);
+  assert.match(diagnostics, /AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field/);
+  assert.doesNotMatch(diagnostics, /invalid-field-fixture/);
 });
 
 test('Streamable HTTP exposes sandbox reads and writes over loopback', { timeout: 10000 }, async () => {

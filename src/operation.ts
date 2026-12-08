@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RefundBillingField } from "./refund-billing.js";
 
 export type OperationKind = "read" | "write";
 export class PreflightError extends Error {}
@@ -10,6 +11,7 @@ export type Projection =
   | ((value: unknown) => unknown);
 
 export interface BuildContext {
+  refundBillingFields?: readonly RefundBillingField[];
   webhookOrigin?: string;
   hostedReturnOrigin?: string;
   readTransaction(id: string): Promise<Payload>;
@@ -40,14 +42,12 @@ export type Operation =
       project(response: unknown, input: unknown): Payload;
     });
 
-interface Definition<T extends z.ZodType> {
+type Definition<T extends z.ZodType> = {
   id: string;
   title: string;
-  kind: OperationKind;
   input: T;
-  output: Projection;
   transform?: (response: Payload, input: z.output<T>) => Payload;
-}
+} & ({ kind: "read" } | { kind: "write"; output: Projection });
 
 export function asObject(value: unknown): Payload {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -56,9 +56,48 @@ export function asObject(value: unknown): Payload {
   return value as Payload;
 }
 
+export function providerPage(value: unknown): Payload[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Expected a provider list.");
+  return value.map(asObject);
+}
+
 export function canonicalMoney(value: string): string {
   const [whole, fraction = ""] = value.split(".");
   return `${whole}.${fraction.replace(/0+$/, "").padEnd(2, "0")}`;
+}
+
+const credentials = new Set([
+  "merchantauthentication", "apiloginid", "transactionkey", "signaturekey", "clientkey", "publicclientkey",
+  "apikey", "authorization", "password", "secret", "clientsecret", "token", "accesstoken", "refreshtoken",
+  "formtoken", "paymenttoken", "networktoken", "paymentnonce", "customerpaymentprofilenonce", "opaquedata",
+  "checkouturl", "redirecturl", "secureacceptanceurl", "transhash", "transhashsha2",
+  "authcode", "cardcode", "securitycode", "cvv", "cvv2", "cvc", "cvc2", "cid", "ccv", "cavv", "cryptogram",
+  "trackdata", "track1", "track2", "track1data", "track2data", "emvresponse", "emvdata", "tlvdata", "customersignature",
+  "taxid", "ssn", "driverslicense", "dateofbirth",
+]);
+const instrumentNumbers = new Set(["cardnumber", "accountnumber", "bankaccountnumber", "routingnumber", "abaroutingnumber", "pan"]);
+
+function sanitizeRead(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeRead);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => {
+    const name = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    if (credentials.has(name)) return [];
+    if (instrumentNumbers.has(name) && (typeof item !== "string" || !/^[xX*]+[0-9]{0,4}$/.test(item))) return [];
+    if (name === "expirationdate" && (typeof item !== "string" || !/^[xX*\-/]+$/.test(item))) return [];
+    if (typeof item === "string" && (name === "url" || /^https?:\/\//i.test(item.trim()))) {
+      try {
+        const parsed = new URL(item);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return [];
+        if (name === "url" && parsed.protocol !== "https:") return [];
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) return [[key, parsed.origin + parsed.pathname]];
+      } catch {
+        return [];
+      }
+    }
+    return [[key, sanitizeRead(item)]];
+  }));
 }
 
 function select(value: unknown, projection: Projection): unknown {
@@ -97,7 +136,7 @@ function define<T extends z.ZodType>(
     parse: (input) => definition.input.parse(input),
     build: (input, context) => build(input as z.output<T>, context),
     project: (body, input) => {
-      const projected = asObject(select(body, definition.output));
+      const projected = asObject(definition.kind === "read" ? sanitizeRead(body) : select(body, definition.output));
       return definition.transform?.(projected, input as z.output<T>) ?? projected;
     },
   };
