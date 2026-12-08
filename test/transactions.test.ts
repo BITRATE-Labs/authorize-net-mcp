@@ -78,14 +78,17 @@ test('split tender and fraud commands cannot override their fixed action', async
 });
 
 
-test('transaction projections omit instrument data, buyer details and approval bearer URLs', () => {
+test('PayPal details preserve buyer metadata and masked numbers while omitting bearer URLs', () => {
   const op = transactions.find(operation => operation.id === 'paypal_get_details');
   assert.ok(op?.status === 'available');
   assert.deepEqual(op.project({ transactionResponse: {
     transId: '123', responseCode: '1', accountNumber: 'XXXX0015', authCode: 'SECRET',
     shipTo: { firstName: 'Private' },
     secureAcceptance: { payerID: 'BUYER123', SecureAcceptanceUrl: 'https://www.paypal.com/?token=secret' },
-  } }, {}), { transactionResponse: { transId: '123', responseCode: '1', secureAcceptance: { payerID: 'BUYER123' } } });
+  } }, {}), { transactionResponse: {
+    transId: '123', responseCode: '1', accountNumber: 'XXXX0015', authCode: 'SECRET',
+    shipTo: { firstName: 'Private' }, secureAcceptance: { payerID: 'BUYER123' },
+  } });
 });
 
 

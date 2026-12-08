@@ -12,27 +12,7 @@ const sorting = z.strictObject({
   orderBy: z.enum(['id', 'submitTimeUTC']).default('submitTimeUTC'),
   orderDescending: z.boolean().default(true),
 }).default({ orderBy: 'submitTimeUTC', orderDescending: true });
-const subscription = { id: true, payNum: true } as const;
-const profile = { customerProfileId: true, customerPaymentProfileId: true } as const;
-const transaction = {
-  transId: true, submitTimeUTC: true, transactionStatus: true, settleAmount: true,
-  subscription, profile, hasReturnedItems: true,
-} as const;
-const statistics = {
-  accountType: true, chargeAmount: true, chargeCount: true, refundAmount: true,
-  refundCount: true, voidCount: true, declineCount: true, errorCount: true,
-  returnedItemAmount: true, returnedItemCount: true, chargebackAmount: true,
-  chargebackCount: true, correctionNoticeCount: true, chargeChargeBackAmount: true,
-  chargeChargeBackCount: true, refundChargeBackAmount: true, refundChargeBackCount: true,
-  chargeReturnedItemsAmount: true, chargeReturnedItemsCount: true,
-  refundReturnedItemsAmount: true, refundReturnedItemsCount: true,
-} as const;
-const batch = {
-  batchId: true, settlementTimeUTC: true, settlementState: true,
-  paymentMethod: true, statistics: [statistics],
-} as const;
-const listOutput = { transactions: [transaction], totalNumInResultSet: true } as const;
-const auDetail = z.object({
+const auDetail = z.looseObject({
   customerProfileID: z.union([id, z.number().int().safe().nonnegative()]).transform(String),
   customerPaymentProfileID: z.union([id, z.number().int().safe().nonnegative()]).transform(String),
   updateTimeUTC: z.string().max(100),
@@ -41,7 +21,7 @@ const auDetail = z.object({
 const auRecords = z.union([z.array(auDetail).max(1000), auDetail]).nullish()
   .transform((value) => Array.isArray(value) ? value : value == null ? [] : [value]);
 const auDetails = z.union([
-  z.object({ auDelete: auRecords, auUpdate: auRecords }),
+  z.looseObject({ auDelete: auRecords, auUpdate: auRecords }),
   z.tuple([]).transform(() => ({ auDelete: [], auUpdate: [] })),
 ]).nullish().transform((value) => value ?? { auDelete: [], auUpdate: [] });
 
@@ -55,35 +35,34 @@ function pageCoverage(result: Record<string, unknown>, args: { paging: { limit: 
   return {
     ...result,
     coverage: { limit: args.paging.limit, offset: args.paging.offset, scope: 'One provider page; other pages and later refunds are not included' },
-    currency: { code: null, source: 'Not supplied by this reporting response' },
+    currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' },
   };
 }
 
 export const reporting: readonly Operation[] = [
   gateway({
     id: 'authenticate_test', title: 'Test merchant credentials', kind: 'read', request: 'authenticateTestRequest',
-    input: z.strictObject({}), build: () => ({}), output: {},
+    input: z.strictObject({}), build: () => ({}),
   }),
   gateway({
     id: 'get_merchant_details', title: 'Get merchant capabilities', kind: 'read', request: 'getMerchantDetailsRequest',
     input: z.strictObject({}), build: () => ({}),
-    output: { isTestMode: true, gatewayId: true, processors: [{ name: true, id: true, cardTypes: [true] }], marketTypes: [true], productCodes: [true], paymentMethods: [true], currencies: [true], merchantTimeZone: true },
   }),
   gateway({
     id: 'list_settled_batches', title: 'List settled batches in a UTC interval', kind: 'read', request: 'getSettledBatchListRequest',
     input: z.strictObject({ firstSettlementDate: utc, lastSettlementDate: utc, includeStatistics: z.boolean().default(false) })
       .refine((args) => Date.parse(args.firstSettlementDate) < Date.parse(args.lastSettlementDate) && Date.parse(args.lastSettlementDate) - Date.parse(args.firstSettlementDate) <= 31 * 86400000, 'Use an increasing UTC interval of at most 31 days'),
     build: (args) => ({ includeStatistics: args.includeStatistics, firstSettlementDate: args.firstSettlementDate, lastSettlementDate: args.lastSettlementDate }),
-    output: { batchList: [batch] },
     transform: (result, args) => {
-      const returned = Array.isArray(result.batchList) ? result.batchList as Record<string, unknown>[] : [];
+      const returned = result.batchList ?? [];
+      if (!Array.isArray(returned)) throw new Error('Unexpected settlement batch list.');
       const first = Date.parse(args.firstSettlementDate);
       const last = Date.parse(args.lastSettlementDate);
       return {
         ...result,
         batchList: returned.filter((item) => settlementInstant(item.settlementTimeUTC) >= first && settlementInstant(item.settlementTimeUTC) < last),
         coverage: { firstSettlementDate: args.firstSettlementDate, lastSettlementDate: args.lastSettlementDate, endExclusive: true, timestampMissingCount: returned.filter((item) => !Number.isFinite(settlementInstant(item.settlementTimeUTC))).length },
-        currency: { code: null, source: 'Not supplied by this reporting response' },
+        currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' },
       };
     },
   }),
@@ -91,42 +70,39 @@ export const reporting: readonly Operation[] = [
     id: 'list_batch_transactions', title: 'List transactions in one settled batch', kind: 'read', request: 'getTransactionListRequest',
     input: z.strictObject({ batchId: id, sorting, paging }),
     build: (args) => ({ batchId: args.batchId, sorting: args.sorting, paging: args.paging }),
-    output: listOutput, transform: pageCoverage,
+    transform: pageCoverage,
   }),
   gateway({
     id: 'list_unsettled_transactions', title: 'List unsettled or held transactions', kind: 'read', request: 'getUnsettledTransactionListRequest',
     input: z.strictObject({ status: z.enum(['any', 'pendingApproval']).default('any'), sorting, paging }),
     build: (args) => ({ status: args.status, sorting: args.sorting, paging: args.paging }),
-    output: listOutput, transform: pageCoverage,
+    transform: pageCoverage,
   }),
   gateway({
     id: 'list_customer_transactions', title: 'List transactions for a saved customer', kind: 'read', request: 'getTransactionListForCustomerRequest',
     input: z.strictObject({ customerProfileId: id, customerPaymentProfileId: id.optional(), sorting, paging }),
     build: (args) => ({ customerProfileId: args.customerProfileId, customerPaymentProfileId: args.customerPaymentProfileId, sorting: args.sorting, paging: args.paging }),
-    output: listOutput, transform: pageCoverage,
+    transform: pageCoverage,
   }),
   gateway({
     id: 'get_transaction', title: 'Get exact transaction status and amounts', kind: 'read', request: 'getTransactionDetailsRequest',
     input: z.strictObject({ transId: id }), build: (args) => ({ transId: args.transId }),
-    output: { transaction: { ...transaction, refTransId: true, splitTenderId: true, transactionType: true, responseCode: true, responseReasonCode: true, batch, requestedAmount: true, authAmount: true, originalAuthAmount: true, recurringBilling: true, FDSFilterAction: true, returnedItems: [{ id: true, dateUTC: true, code: true }], profile } },
-    transform: (result) => ({ ...result, currency: { code: null, source: 'Not supplied by this reporting response' }, coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
+    transform: (result) => ({ ...result, currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' }, coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
   }),
   gateway({
     id: 'get_batch_statistics', title: 'Get exact settled batch statistics', kind: 'read', request: 'getBatchStatisticsRequest',
-    input: z.strictObject({ batchId: id }), build: (args) => ({ batchId: args.batchId }), output: { batch },
-    transform: (result) => ({ ...result, currency: { code: null, source: 'Not supplied by this reporting response' } }),
+    input: z.strictObject({ batchId: id }), build: (args) => ({ batchId: args.batchId }),
+    transform: (result) => ({ ...result, currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' } }),
   }),
   gateway({
     id: 'get_account_updater_summary', title: 'Get monthly Account Updater summary', kind: 'read', request: 'getAUJobSummaryRequest',
     input: z.strictObject({ month }), build: (args) => ({ month: args.month }),
-    output: { auSummary: [{ auReasonCode: true, profileCount: true }] },
   }),
   gateway({
     id: 'get_account_updater_details', title: 'Get one page of Account Updater changes', kind: 'read', request: 'getAUJobDetailsRequest',
     input: z.strictObject({ month, modifiedTypeFilter: z.enum(['all', 'updates', 'deletes']).default('all'), paging }),
     build: (args) => ({ month: args.month, modifiedTypeFilter: args.modifiedTypeFilter, paging: args.paging }),
-    output: { totalNumInResultSet: true, auDetails: (value) => auDetails.parse(value) },
-    transform: (result, args) => ({ auDetails: { auDelete: [], auUpdate: [] }, ...result, coverage: { month: args.month, modifiedTypeFilter: args.modifiedTypeFilter, limit: args.paging.limit, offset: args.paging.offset, scope: 'One page; Account Updater enrollment is required' } }),
+    transform: (result, args) => ({ ...result, auDetails: auDetails.parse(result.auDetails), coverage: { month: args.month, modifiedTypeFilter: args.modifiedTypeFilter, limit: args.paging.limit, offset: args.paging.offset, scope: 'One page; Account Updater enrollment is required' } }),
   }),
   ...[
     ['get_hosted_payment_page', 'Prepare hosted payment', 'getHostedPaymentPageRequest', 'Requires a protected browser handoff that stores the short-lived form token outside MCP output and posts it to Authorize.net. No verified handoff is configured.'],

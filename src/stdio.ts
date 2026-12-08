@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { describeOperation, getOperation, listOperations } from './catalog.js';
 import { ClientError, createClient } from './client.js';
+import { parseRefundBillingFields } from './refund-billing.js';
 import { describeInput, dispatchInput, listInput, parseDispatchInput, parseWebhookOrigin, readSubscriptionSchedules, scheduleInput } from './tools.js';
 
 const configuredEnvironment = process.env.AUTHORIZE_NET_ENVIRONMENT ?? 'sandbox';
@@ -32,14 +33,20 @@ async function toolResult(run: () => Promise<Record<string, unknown>> | Record<s
   }
 }
 
-function merchantClient(signal: AbortSignal, allowWrites = false) {
+function merchantClient(signal: AbortSignal, allowWrites = false, operation?: string) {
   const apiLoginId = process.env.AUTHORIZE_NET_API_LOGIN_ID;
   const transactionKey = process.env.AUTHORIZE_NET_TRANSACTION_KEY;
   if (!apiLoginId || !transactionKey) {
     throw new ClientError('credentials_rejected', 'Set AUTHORIZE_NET_API_LOGIN_ID and AUTHORIZE_NET_TRANSACTION_KEY to run merchant operations.');
   }
   const webhookOrigin = allowWrites ? parseWebhookOrigin(process.env.AUTHORIZE_NET_WEBHOOK_DESTINATION_ORIGIN) : undefined;
-  return createClient({ environment, apiLoginId, transactionKey, fetch: globalThis.fetch, signal, allowWrites, webhookOrigin });
+  let refundBillingFields;
+  try {
+    if (operation === 'refund_transaction') refundBillingFields = parseRefundBillingFields(process.env.AUTHORIZE_NET_REFUND_BILLING_FIELDS);
+  } catch {
+    throw new ClientError('invalid_input', 'AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field.');
+  }
+  return createClient({ environment, apiLoginId, transactionKey, fetch: globalThis.fetch, signal, allowWrites, webhookOrigin, refundBillingFields });
 }
 
 function createServer() {
@@ -64,7 +71,7 @@ function createServer() {
       },
     }, (input, { signal }) => toolResult(async () => {
       const { operation, args } = parseDispatchInput(input, kind);
-      const result = await merchantClient(signal, kind === 'write').execute(getOperation(operation), args);
+      const result = await merchantClient(signal, kind === 'write', operation).execute(getOperation(operation), args);
       return { environment, operation, result };
     }));
   }

@@ -74,19 +74,19 @@ test('ARB updates reject schedule editing and re-read current status', async () 
   assert.throws(() => op.parse({ ...args, subscription: { paymentSchedule: { startDate: '2027-01-02' } } }));
 });
 
-test('CIM and ARB project provider JSON arrays and omit personal or payment fields', () => {
+test('CIM and ARB preserve provider metadata and billing information', () => {
   assert.deepEqual(operation('list_customer_profile_ids').project({ ids: ['12', '34'] }, {}), { ids: ['12', '34'] });
   assert.deepEqual(operation('get_customer_profile').project({ profile: { customerProfileId: '12', email: 'private@example.com', paymentProfiles: [{ customerPaymentProfileId: '34', payment: { creditCard: { cardNumber: 'XXXX1111' } }, billTo: { address: 'Private' } }] } }, {}), {
-    profile: { customerProfileId: '12', paymentProfiles: [{ customerPaymentProfileId: '34' }] },
+    profile: { customerProfileId: '12', email: 'private@example.com', paymentProfiles: [{ customerPaymentProfileId: '34', payment: { creditCard: { cardNumber: 'XXXX1111' } }, billTo: { address: 'Private' } }] },
   });
   const list = operation('list_subscriptions');
   const listArgs = list.parse({ searchType: 'subscriptionActive', paging: {} });
   assert.deepEqual(list.project({ totalNumInResultSet: 1, subscriptionDetails: [{ id: '56', status: 'active', firstName: 'Private', amount: '15.25' }] }, listArgs), {
-    totalNumInResultSet: 1, subscriptionDetails: [{ id: '56', status: 'active', amount: '15.25' }],
+    totalNumInResultSet: 1, subscriptionDetails: [{ id: '56', status: 'active', firstName: 'Private', amount: '15.25' }],
     coverage: { limit: 100, offset: 1, returnedCount: 1, totalMatching: 1, nextOffset: null, nextOffsetBasis: 'provider_total' },
   });
   assert.deepEqual(operation('list_customer_payment_profiles').project({ totalNumInResultSet: 1, paymentProfiles: [{ customerPaymentProfileId: '34', billTo: { address: 'Private' } }] }, {}), {
-    totalNumInResultSet: 1, paymentProfiles: [{ customerPaymentProfileId: '34' }],
+    totalNumInResultSet: 1, paymentProfiles: [{ customerPaymentProfileId: '34', billTo: { address: 'Private' } }],
   });
 });
 

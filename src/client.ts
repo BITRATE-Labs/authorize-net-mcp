@@ -1,4 +1,5 @@
 import { asObject, PreflightError, type BuildContext, type Operation } from "./operation.js";
+import type { RefundBillingField } from "./refund-billing.js";
 
 type Payload = Record<string, unknown>;
 type NumberSource = { source?: string };
@@ -11,7 +12,7 @@ const hosts: Record<Environment, string> = {
 const maxResponseBytes = 2 * 1024 * 1024;
 const errorBodyTimeoutMs = 1_000;
 const maxRequestBytes = 64 * 1024;
-const maxResultBytes = 128 * 1024;
+const maxWriteResultBytes = 128 * 1024;
 const restPath = /^\/rest\/v1\/(?:eventtypes|webhooks(?:\/[a-f0-9-]{36}(?:\/pings)?)?|notifications(?:\/[a-f0-9-]{36})?)(?:\?[^#]*)?$/i;
 const authFailureCodes = new Set(["E00005", "E00006", "E00007", "E00008"]);
 const processingErrorCodes = new Set(["E00001", "E00027", "E00049"]);
@@ -70,6 +71,7 @@ interface ClientConfig {
   signal?: AbortSignal;
   allowWrites?: boolean;
   onWriteDispatch?: () => void;
+  refundBillingFields?: readonly RefundBillingField[];
   webhookOrigin?: string;
   hostedReturnOrigin?: string;
 }
@@ -361,6 +363,7 @@ export function createClient(config: ClientConfig) {
   }
 
   const context: BuildContext = {
+    refundBillingFields: config.refundBillingFields,
     webhookOrigin: config.webhookOrigin,
     hostedReturnOrigin: config.hostedReturnOrigin,
     readTransaction: async (transId) =>
@@ -405,7 +408,7 @@ export function createClient(config: ClientConfig) {
         : await requestRest(wire.method, wire.path, wire.body, writes);
       try {
         const projected = operation.project(response, parsed.data);
-        if (new TextEncoder().encode(JSON.stringify(projected)).length > maxResultBytes) {
+        if (new TextEncoder().encode(JSON.stringify(projected)).length > (writes ? maxWriteResultBytes : maxResponseBytes)) {
           throw new Error("Result limit exceeded.");
         }
         return projected;

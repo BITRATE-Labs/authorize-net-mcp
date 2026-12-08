@@ -53,7 +53,8 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     } });
     assert.deepEqual(read.structuredContent, {
       environment: 'production', operation: 'get_transaction',
-      result: { transaction: { transId: '12', transactionStatus: 'settledSuccessfully', settleAmount: '5.99' },
+      result: { messages: { resultCode: 'Ok', message: [{ code: 'I00001' }] },
+        transaction: { transId: '12', transactionStatus: 'settledSuccessfully', settleAmount: '5.99', billTo: { email: 'hidden@example.invalid' } },
         currency: { code: null, source: 'Not supplied by this reporting response' },
         coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' },
     });

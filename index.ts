@@ -3,6 +3,8 @@ import {
 } from 'apps';
 import { z } from 'zod';
 import { ClientError, createClient } from './src/client.js';
+import { parseRefundBillingFields } from './src/refund-billing.js';
+import { PreflightError } from './src/operation.js';
 import { describeOperation, getOperation, listOperations } from './src/catalog.js';
 import { parseDescribeInput, parseDispatchInput, parseListInput, parseWebhookOrigin, readSubscriptionSchedules } from './src/tools.js';
 import { createSqlReceiptStore, NotSubmittedError, runReceiptedMutation } from './src/receipts.js';
@@ -10,6 +12,7 @@ import { createSqlReceiptStore, NotSubmittedError, runReceiptedMutation } from '
 const fields = object({
   apiLoginId: string({ minLength: 1, title: 'API Login ID' }),
   transactionKey: string({ minLength: 1, title: 'Transaction Key' }),
+  refundBillingFields: plain(string({ title: 'Required refund billing fields', description: 'Optional comma-separated original transaction paths, such as billTo.firstName, for this merchant.' }).optional()),
   webhookDestinationOrigin: plain(string({ title: 'Webhook destination origin', description: 'Optional merchant-controlled canonical HTTPS origin, for example https://hooks.example.com' }).optional()),
 });
 
@@ -112,6 +115,9 @@ export default defineApp(requirements, async (evaluation) => {
       if (account.method !== environment || account.id !== original.id || currentGeneration !== generation) {
         throw new Error('Merchant connection changed. Start a new write request.');
       }
+      if (operation === 'refund_transaction' && account.fields.refundBillingFields !== original.fields.refundBillingFields) {
+        throw new Error('Merchant refund billing requirements changed. Start a new write request.');
+      }
       const isRefund = operation === 'refund_transaction' || operation === 'paypal_refund';
       let result: Record<string, unknown> | undefined;
       let failure: (ReturnType<ClientError['details']> & { phase: 'preflight' | 'write' }) | undefined;
@@ -128,6 +134,7 @@ export default defineApp(requirements, async (evaluation) => {
               signal: ctx.signal, allowWrites: true,
               onWriteDispatch: () => { dispatched = true; },
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
+              refundBillingFields: operation === 'refund_transaction' ? parseRefundBillingFields(account.fields.refundBillingFields) : undefined,
             }).execute(getOperation(operation), args);
             const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
             if (isRefund && String(transaction?.responseCode) === '4') {
@@ -137,7 +144,8 @@ export default defineApp(requirements, async (evaluation) => {
           } catch (error) {
             const detail: ReturnType<ClientError['details']> = error instanceof ClientError ? error.details() : {
               code: dispatched ? 'completion_unknown' : 'invalid_input',
-              message: dispatched ? 'The write outcome could not be confirmed.' : 'The operation failed before dispatch.',
+              message: dispatched ? 'The write outcome could not be confirmed.'
+                : error instanceof PreflightError ? error.message : 'The operation failed before dispatch.',
             };
             failure = { ...detail, phase: dispatched ? 'write' : 'preflight' };
             const refundAuthRejected = isRefund && error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;

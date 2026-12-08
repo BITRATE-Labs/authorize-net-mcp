@@ -39,21 +39,44 @@ test('settlement intervals filter midnight expansion using exact timestamps', ()
   assert.equal((result.coverage as Record<string, unknown>).timestampMissingCount, 2);
 });
 
-test('merchant and transaction projections omit credentials, instruments and incidental PII', () => {
+test('merchant and transaction reads keep metadata while omitting credentials', () => {
   const merchant = operation('get_merchant_details');
-  assert.deepEqual(merchant.project({ isTestMode: true, publicClientKey: 'secret', merchantName: 'private', businessInformation: { email: 'private' } }, merchant.parse({})), { isTestMode: true });
+  assert.deepEqual(merchant.project({ isTestMode: true, publicClientKey: 'secret', merchantName: 'private', businessInformation: { email: 'private' } }, merchant.parse({})), { isTestMode: true, merchantName: 'private', businessInformation: { email: 'private' } });
   const tx = operation('get_transaction');
   const result = tx.project({ transaction: { transId: '123', authAmount: '1.2300', payment: { creditCard: { cardNumber: 'XXXX1111' } }, customer: { email: 'private' }, authCode: 'private', responseReasonDescription: 'private' } }, tx.parse({ transId: '123' }));
-  assert.deepEqual(result.transaction, { transId: '123', authAmount: '1.2300' });
+  assert.deepEqual(result.transaction, {
+    transId: '123', authAmount: '1.2300', payment: { creditCard: { cardNumber: 'XXXX1111' } },
+    customer: { email: 'private' }, authCode: 'private', responseReasonDescription: 'private',
+  });
   assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
 });
 
-test('Account Updater normalizes documented singleton and repeated changes without instruments', () => {
+test('Account Updater normalizes singleton and repeated changes and keeps masked data', () => {
   const op = operation('get_account_updater_details');
   const safe = { customerProfileID: '2', customerPaymentProfileID: '3', updateTimeUTC: '2026-11-01T00:00:00Z', auReasonCode: 'ACL' };
   const result = op.project({ auDetails: { auDelete: { ...safe, customerProfileID: 2, firstName: 'private', creditCard: { cardNumber: 'XXXX1111' } }, auUpdate: [{ ...safe, oldCreditCard: { cardNumber: 'XXXX1111' } }] } }, op.parse({ month: '2026-11' }));
-  assert.deepEqual(result.auDetails, { auDelete: [safe], auUpdate: [safe] });
+  assert.deepEqual(result.auDetails, {
+    auDelete: [{ ...safe, firstName: 'private', creditCard: { cardNumber: 'XXXX1111' } }],
+    auUpdate: [{ ...safe, oldCreditCard: { cardNumber: 'XXXX1111' } }],
+  });
   assert.throws(() => op.parse({ month: '2026-13' }));
+});
+
+test('transaction pages keep provider fields and the existing page coverage', () => {
+  for (const [id, extra] of [
+    ['list_batch_transactions', { batchId: '123' }],
+    ['list_unsettled_transactions', {}],
+    ['list_customer_transactions', { customerProfileId: '234' }],
+  ] as const) {
+    const read = operation(id);
+    const args = read.parse({ ...extra, paging: { limit: 1, offset: 2 } });
+    const transactions = [{ transId: '123', order: { invoiceNumber: 'fixture-1' } }];
+    const result = read.project({ transactions, totalNumInResultSet: 5, currency: 'USD' }, args);
+    assert.deepEqual(result, {
+      transactions, totalNumInResultSet: 5, currency: 'USD',
+      coverage: { limit: 1, offset: 2, scope: 'One provider page; other pages and later refunds are not included' },
+    });
+  }
 });
 
 test('Account Updater exposes empty pages without accepting malformed detail rows', () => {

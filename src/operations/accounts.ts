@@ -36,15 +36,6 @@ const schedule = z.strictObject({
 const subscription = z.strictObject({
   name: text(50).optional(), paymentSchedule: schedule, amount, trialAmount: money.optional(), order: order.optional(), profile,
 }).refine((v) => (v.trialAmount !== undefined) === (v.paymentSchedule.trialOccurrences !== undefined), 'Trial amount and trial occurrences must be supplied together');
-const scheduleOutput = { interval: { length: true, unit: true }, startDate: true, totalOccurrences: true, trialOccurrences: true } as const;
-const paymentOutput = { customerProfileId: true, customerPaymentProfileId: true, defaultPaymentProfile: true, subscriptionIds: [true] } as const;
-const profileOutput = { customerProfileId: true, paymentProfiles: [paymentOutput], shipToList: [{ customerAddressId: true }], profileType: true } as const;
-const subscriptionOutput = {
-  paymentSchedule: scheduleOutput, amount: true, trialAmount: true, status: true,
-  profile: { customerProfileId: true, paymentProfile: paymentOutput, shippingProfile: { customerAddressId: true } },
-  arbTransactions: { arbTransaction: [{ transId: true, submitTimeUTC: true, payNum: true, attemptNum: true }] },
-} as const;
-
 function subscriptionPage(result: Record<string, unknown>, args: { paging: { limit: number; offset: number } }) {
   const { limit, offset } = args.paging;
   const returnedCount = Array.isArray(result.subscriptionDetails) ? result.subscriptionDetails.length : 0;
@@ -75,14 +66,13 @@ export const accounts: readonly Operation[] = [
     } }), output: { subscriptionId: true, profile: { customerProfileId: true, customerPaymentProfileId: true, customerAddressId: true } },
   }),
   gateway({ id: 'get_subscription', title: 'Read an ARB subscription and optional installment references', kind: 'read', request: 'ARBGetSubscriptionRequest',
-    input: z.strictObject({ subscriptionId: id, includeTransactions: z.boolean().default(false) }), build: (a) => ({ subscriptionId: a.subscriptionId, includeTransactions: a.includeTransactions }), output: { subscription: subscriptionOutput } }),
+    input: z.strictObject({ subscriptionId: id, includeTransactions: z.boolean().default(false) }), build: (a) => ({ subscriptionId: a.subscriptionId, includeTransactions: a.includeTransactions }) }),
   gateway({ id: 'get_subscription_status', title: 'Read an ARB subscription status', kind: 'read', request: 'ARBGetSubscriptionStatusRequest',
-    input: subscriptionKey, build: (a) => ({ subscriptionId: a.subscriptionId }), output: { status: true } }),
+    input: subscriptionKey, build: (a) => ({ subscriptionId: a.subscriptionId }) }),
   gateway({ id: 'list_subscriptions', title: 'Read one bounded ARB subscription page', kind: 'read', request: 'ARBGetSubscriptionListRequest',
     input: z.strictObject({ searchType: z.enum(['cardExpiringThisMonth', 'subscriptionActive', 'subscriptionExpiringThisMonth', 'subscriptionInactive']),
       sorting: z.strictObject({ orderBy: z.enum(['id', 'name', 'status', 'createTimeStampUTC', 'lastName', 'firstName', 'accountNumber', 'amount', 'pastOccurrences']), orderDescending: z.boolean() }).optional(), paging }),
     build: (a) => ({ searchType: a.searchType, sorting: a.sorting, paging: a.paging }),
-    output: { totalNumInResultSet: true, subscriptionDetails: [{ id: true, status: true, createTimeStampUTC: true, totalOccurrences: true, pastOccurrences: true, paymentMethod: true, amount: true, currencyCode: true, customerProfileId: true, customerPaymentProfileId: true, customerShippingProfileId: true }] },
     transform: subscriptionPage }),
   gateway({ id: 'update_subscription', title: 'Change future recurring charge amount, name, order or saved profile. Requires customer agreement; does not refund earlier charges.', kind: 'write', request: 'ARBUpdateSubscriptionRequest',
     input: z.strictObject({ subscriptionId: id, subscription: z.strictObject({ name: text(50).optional(), amount: amount.optional(), order: order.optional(), profile: profile.optional() }).refine((v) => Object.keys(v).length > 0, 'Provide a change') }),
@@ -98,9 +88,9 @@ export const accounts: readonly Operation[] = [
   gateway({ id: 'create_customer_profile', title: 'Create an empty customer profile. New instruments must be collected through a secure hosted profile workflow.', kind: 'write', request: 'createCustomerProfileRequest',
     input: z.strictObject({ profile: customer, profileType: z.enum(['regular', 'guest']).default('regular') }),
     build: (a) => ({ profile: { ...a.profile, profileType: a.profileType }, validationMode: 'none' }), output: { customerProfileId: true, customerPaymentProfileIdList: [true], customerShippingAddressIdList: [true] } }),
-  gateway({ id: 'get_customer_profile', title: 'Read customer profile references; address and instrument details are omitted', kind: 'read', request: 'getCustomerProfileRequest',
-    input: customerKey, build: (a) => ({ customerProfileId: a.customerProfileId, unmaskExpirationDate: false, includeIssuerInfo: false }), output: { profile: profileOutput, subscriptionIds: [true] } }),
-  gateway({ id: 'list_customer_profile_ids', title: 'Read customer profile IDs. Provider does not offer pagination for this request.', kind: 'read', request: 'getCustomerProfileIdsRequest', input: z.strictObject({}), build: () => ({}), output: { ids: [true] } }),
+  gateway({ id: 'get_customer_profile', title: 'Read a customer profile', kind: 'read', request: 'getCustomerProfileRequest',
+    input: customerKey, build: (a) => ({ customerProfileId: a.customerProfileId, unmaskExpirationDate: false, includeIssuerInfo: false }) }),
+  gateway({ id: 'list_customer_profile_ids', title: 'Read customer profile IDs. Provider does not offer pagination for this request.', kind: 'read', request: 'getCustomerProfileIdsRequest', input: z.strictObject({}), build: () => ({}) }),
   gateway({ id: 'update_customer_profile', title: 'Replace customer metadata. Omitted metadata fields may be cleared; provide all values to retain.', kind: 'write', request: 'updateCustomerProfileRequest',
     input: z.strictObject({ customerProfileId: id, profile: customer, profileType: z.enum(['regular', 'guest']).optional() }),
     build: (a) => ({ profile: { ...a.profile, customerProfileId: a.customerProfileId, profileType: a.profileType } }), output: {} }),
@@ -112,12 +102,11 @@ export const accounts: readonly Operation[] = [
     output: { customerProfileId: true, customerPaymentProfileIdList: [true], customerShippingAddressIdList: [true] } }),
   unavailable({ id: 'create_customer_payment_profile', title: 'Collect a new saved payment method', request: 'createCustomerPaymentProfileRequest',
     reason: 'Requires a secure hosted profile or merchant browser integration. Raw card, bank, wallet and one-time token values cannot be entered through MCP.' }),
-  gateway({ id: 'get_customer_payment_profile', title: 'Read saved payment profile references without instrument or billing address details', kind: 'read', request: 'getCustomerPaymentProfileRequest', input: paymentKey,
-    build: (a) => ({ customerProfileId: a.customerProfileId, customerPaymentProfileId: a.customerPaymentProfileId, unmaskExpirationDate: false, includeIssuerInfo: false }), output: { paymentProfile: paymentOutput } }),
+  gateway({ id: 'get_customer_payment_profile', title: 'Read a saved payment profile', kind: 'read', request: 'getCustomerPaymentProfileRequest', input: paymentKey,
+    build: (a) => ({ customerProfileId: a.customerProfileId, customerPaymentProfileId: a.customerPaymentProfileId, unmaskExpirationDate: false, includeIssuerInfo: false }) }),
   gateway({ id: 'list_customer_payment_profiles', title: 'Read one bounded page of expiring payment profile references', kind: 'read', request: 'getCustomerPaymentProfileListRequest',
     input: z.strictObject({ month: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])$/), paging, orderDescending: z.boolean().default(false) }),
-    build: (a) => ({ searchType: 'cardsExpiringInMonth', month: a.month, sorting: { orderBy: 'id', orderDescending: a.orderDescending }, paging: a.paging }),
-    output: { totalNumInResultSet: true, paymentProfiles: [paymentOutput] } }),
+    build: (a) => ({ searchType: 'cardsExpiringInMonth', month: a.month, sorting: { orderBy: 'id', orderDescending: a.orderDescending }, paging: a.paging }) }),
   gateway({ id: 'validate_customer_payment_profile', title: 'Validate a saved payment profile. liveMode can create a real authorization, requires approval.', kind: 'write', request: 'validateCustomerPaymentProfileRequest',
     input: z.strictObject({ customerProfileId: id, customerPaymentProfileId: id, customerShippingAddressId: id.optional(), validationMode: z.enum(['testMode', 'liveMode']) }),
     build: (a) => ({ customerProfileId: a.customerProfileId, customerPaymentProfileId: a.customerPaymentProfileId, customerShippingAddressId: a.customerShippingAddressId, validationMode: a.validationMode }), output: {} }),
@@ -128,8 +117,8 @@ export const accounts: readonly Operation[] = [
   gateway({ id: 'create_customer_shipping_address', title: 'Create a customer shipping address', kind: 'write', request: 'createCustomerShippingAddressRequest',
     input: z.strictObject({ customerProfileId: id, address, defaultShippingAddress: z.boolean().optional() }),
     build: (a) => ({ customerProfileId: a.customerProfileId, address: a.address, defaultShippingAddress: a.defaultShippingAddress }), output: { customerAddressId: true } }),
-  gateway({ id: 'get_customer_shipping_address', title: 'Read a shipping address reference. Personal address details are omitted.', kind: 'read', request: 'getCustomerShippingAddressRequest', input: shippingKey,
-    build: (a) => ({ customerProfileId: a.customerProfileId, customerAddressId: a.customerAddressId }), output: { address: { customerAddressId: true } } }),
+  gateway({ id: 'get_customer_shipping_address', title: 'Read a customer shipping address', kind: 'read', request: 'getCustomerShippingAddressRequest', input: shippingKey,
+    build: (a) => ({ customerProfileId: a.customerProfileId, customerAddressId: a.customerAddressId }) }),
   gateway({ id: 'update_customer_shipping_address', title: 'Replace a shipping address. Omitted address fields may be cleared; provide all values to retain.', kind: 'write', request: 'updateCustomerShippingAddressRequest',
     input: z.strictObject({ customerProfileId: id, customerAddressId: id, address, defaultShippingAddress: z.boolean().optional() }),
     build: (a) => ({ customerProfileId: a.customerProfileId, address: { ...a.address, customerAddressId: a.customerAddressId }, defaultShippingAddress: a.defaultShippingAddress }), output: {} }),

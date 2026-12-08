@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { canonicalMoney, gateway, unavailable, type Operation, type BuildContext } from '../operation.js';
+import { requiredRefundBilling } from '../refund-billing.js';
 
 const reference = z.string().regex(/^[1-9][0-9]{0,31}$/);
 const amount = z.string().regex(/^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$/)
@@ -127,14 +128,14 @@ const direct: Operation[] = [
         amount: args.amount,
         payment: { creditCard: { cardNumber: lastFour, expirationDate: 'XXXX' } },
         refTransId: args.transactionId,
+        ...requiredRefundBilling(original, ctx.refundBillingFields),
       });
     }, output: transactionOutput,
   }),
   gateway({
-    id: 'paypal_get_details', title: 'Get PayPal checkout status without buyer personal data', kind: 'read', request,
+    id: 'paypal_get_details', title: 'Get PayPal checkout status', kind: 'read', request,
     input: transactionInput,
     build: args => tx('getDetailsTransaction', { refTransId: args.transactionId }),
-    output: { transactionResponse: { ...transactionOutput.transactionResponse, secureAcceptance: { PayerID: true, payerID: true } } },
   }),
   ...([
     ['paypal_authorize_continue', 'Complete PayPal authorization after external buyer approval', 'authOnlyContinueTransaction'],

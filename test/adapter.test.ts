@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createClient, ClientError } from '../src/client.js';
 import { getOperation, operations } from '../src/catalog.js';
+import { parseRefundBillingFields, type RefundBillingField } from '../src/refund-billing.js';
 
 // Dummy credentials establish wire behavior only. No provider connection is made.
 const auth = { name: 'fixture-login', transactionKey: 'fixture-key' };
 const ok = (extra: Record<string, unknown> = {}) => ({ messages: { resultCode: 'Ok', message: [{ code: 'I00001', text: 'secret-free-text' }] }, ...extra });
-function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal } = {}) {
+function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal; refundBillingFields?: RefundBillingField[] } = {}) {
   const calls: { url: string; init: RequestInit; body: Record<string, unknown> | undefined }[] = [];
   const fetch: typeof globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), init, body: init.body ? JSON.parse(String(init.body)) : undefined });
@@ -36,20 +37,26 @@ test('authentication uses the exact sandbox JSON endpoint and ordered sealed env
   assert.equal(calls[0]!.init.body, JSON.stringify({ authenticateTestRequest: { merchantAuthentication: auth } }));
 });
 
-test('exact transaction read preserves string IDs and omits incidental PII and instrument data', async () => {
+test('exact transaction read keeps provider metadata and removes credentials and unmasked instrument data', async () => {
   const transId = '99999999999999999999';
   const { client, calls } = mockClient([ok({ transaction: {
     transId, transactionStatus: 'settledSuccessfully', settleAmount: '10.01', customer: { email: 'private@example.test' },
-    payment: { creditCard: { cardNumber: 'XXXX1111' } }, billTo: { firstName: 'private' }, authCode: 'private',
+    payment: { creditCard: { cardNumber: '4111111111111111', cardCode: '999', cardType: 'Visa' } },
+    billTo: { firstName: 'Synthetic' }, authCode: 'synthetic-authorization',
+    arbitraryProviderField: { observed: true, transactionKey: 'fixture-key' },
   } })]);
   const result = await client.execute(getOperation('get_transaction'), { transId });
   assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId } });
-  assert.deepEqual(result.transaction, { transId, transactionStatus: 'settledSuccessfully', settleAmount: '10.01' });
+  assert.deepEqual(result.transaction, {
+    transId, transactionStatus: 'settledSuccessfully', settleAmount: '10.01', customer: { email: 'private@example.test' },
+    payment: { creditCard: { cardType: 'Visa' } }, billTo: { firstName: 'Synthetic' },
+    authCode: 'synthetic-authorization', arbitraryProviderField: { observed: true },
+  });
   assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
-  assert.ok(!JSON.stringify(result).includes('private'));
+  assert.doesNotMatch(JSON.stringify(result), /4111111111111111|fixture-key|cardCode/);
 });
 
-test('Webhooks reads use exact Basic auth and strip notification payloads', async () => {
+test('Webhooks reads use exact Basic auth and preserve notification payload fields', async () => {
   const id = '11111111-1111-4111-8111-111111111111';
   const { client, calls } = mockClient([{ notificationId: id, deliveryStatus: 'Delivered', payload: { email: 'private' } }]);
   const result = await client.execute(getOperation('webhook_get_notification'), { notificationId: id });
@@ -57,13 +64,13 @@ test('Webhooks reads use exact Basic auth and strip notification payloads', asyn
   assert.equal(calls[0]!.init.method, 'GET');
   assert.equal(new Headers(calls[0]!.init.headers).get('Authorization'), `Basic ${btoa('fixture-login:fixture-key')}`);
   assert.equal(calls[0]!.body, undefined);
-  assert.deepEqual(result, { notificationId: id, deliveryStatus: 'Delivered' });
+  assert.deepEqual(result, { notificationId: id, deliveryStatus: 'Delivered', payload: { email: 'private' } });
 });
 
 test('Webhooks array responses remain readable after projection', async () => {
   const { client } = mockClient([[{ name: 'net.authorize.payment.authcapture.created', description: 'private' }]]);
   const result = await client.execute(getOperation('webhook_list_event_types'), {});
-  assert.deepEqual(result, { items: [{ name: 'net.authorize.payment.authcapture.created' }] });
+  assert.deepEqual(result, { items: [{ name: 'net.authorize.payment.authcapture.created', description: 'private' }] });
 });
 
 test('all mounted operations reject unknown arguments before network dispatch', async () => {
@@ -94,6 +101,43 @@ test('held and declined transaction outcomes are preserved even when gateway res
     const { client } = mockClient([{ messages: { resultCode: 'Error', message: [{ code: 'E00027', text: 'secret-free-text' }] }, transactionResponse: { responseCode, transId: '77' } }], { allowWrites: true });
     assert.deepEqual(await client.execute(getOperation('charge_profile'), { amount: '1.00', customerProfileId: '12', customerPaymentProfileId: '34' }), { transactionResponse: { responseCode, transId: '77' } });
   }
+});
+
+test('linked refund copies configured fields from the exact original without putting values in the response', async () => {
+  const { client, calls } = mockClient([
+    ok({ transaction: {
+      transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
+      payment: { creditCard: { cardNumber: 'XXXX1111' } },
+      billTo: { firstName: 'Synthetic', lastName: 'Fixture', zip: '00000', address: 'Unused' },
+      customer: { email: 'fixture@example.test', id: 'unused' },
+      shipTo: { firstName: 'Other place' },
+    } }),
+    ok({ transactionResponse: { responseCode: '1', transId: '77', billTo: { firstName: 'Synthetic' } } }),
+  ], {
+    allowWrites: true,
+    refundBillingFields: parseRefundBillingFields('billTo.firstName, billTo.zip, customer.email, billTo.firstName'),
+  });
+  const result = await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
+  assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '70' } });
+  assert.deepEqual(JSON.parse(String(calls[1]!.init.body)), { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
+    transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
+    refTransId: '70', customer: { email: 'fixture@example.test' }, billTo: { firstName: 'Synthetic', zip: '00000' },
+  } } });
+  assert.deepEqual(result, { transactionResponse: { responseCode: '1', transId: '77' } });
+});
+
+test('linked refund reports all unusable required fields before dispatch', async () => {
+  const { client, calls } = mockClient([ok({ transaction: {
+    transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
+    payment: { creditCard: { cardNumber: 'XXXX1111' } },
+    billTo: { firstName: '****', zip: '   ' }, customer: { email: 'not-an-email' }, shipTo: { firstName: 'Wrong source' },
+  } })], { allowWrites: true, refundBillingFields: ['billTo.firstName', 'billTo.zip', 'customer.email'] });
+  await assert.rejects(client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' }), {
+    code: 'invalid_input',
+    message: 'Original transaction billing fields unavailable: billTo.firstName, billTo.zip, customer.email.',
+  });
+  assert.equal(calls.length, 1);
+  assert.throws(() => parseRefundBillingFields('shipTo.firstName'), { message: 'The merchant refund billing field setting contains an unknown field.' });
 });
 
 test('capture re-reads eligibility and refuses a drifted state before transmission', async () => {
@@ -188,7 +232,7 @@ test('gateway and ARB response envelopes are unwrapped before projection', async
   const transaction = mockClient([{ getTransactionDetailsResponse: ok({ transaction: { transId: '77', settleAmount: '1.20' } }) }]);
   assert.deepEqual((await transaction.client.execute(getOperation('get_transaction'), { transId: '77' })).transaction, { transId: '77', settleAmount: '1.20' });
   const subscription = mockClient([{ ARBGetSubscriptionResponse: ok({ subscription: { status: 'active', amount: '12.50' } }) }]);
-  assert.deepEqual(await subscription.client.execute(getOperation('get_subscription'), { subscriptionId: '12' }), { subscription: { status: 'active', amount: '12.50' } });
+  assert.deepEqual(await subscription.client.execute(getOperation('get_subscription'), { subscriptionId: '12' }), ok({ subscription: { status: 'active', amount: '12.50' } }));
 });
 
 test('raw response numeric IDs and decimal amounts preserve original JSON lexemes', async () => {
