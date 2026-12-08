@@ -25,6 +25,7 @@ type GatewayEvidence = {
   gatewayCode?: string;
   transactionResponseCode?: string;
   transactionErrorCodes?: string[];
+  missingField?: string;
   transactionId?: string;
 };
 type FailureDiagnostics = GatewayEvidence & {
@@ -137,7 +138,7 @@ function normalizeNumericCode(code: unknown): unknown {
   return typeof code === "number" ? String(code) : code;
 }
 
-function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
+function refundResult(result: Payload, approvedEnvelope: boolean, gatewayCode?: string): Payload {
   const response = asObject(result.transactionResponse);
   const responseCode = normalizeNumericCode(response.responseCode);
   const transId = typeof response.transId === "string" && /^[1-9]\d{0,31}$/.test(response.transId)
@@ -146,7 +147,12 @@ function refundResult(result: Payload, approvedEnvelope: boolean): Payload {
     ? response.errors.map((entry: unknown) => normalizeNumericCode(asObject(entry).errorCode))
       .filter((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code))
     : [];
-  const definitiveError = codes.find((code) => definitiveRefundErrorCodes.has(code));
+  // A validation error with a credit reference or a different envelope may be contradictory.
+  const missingRequiredField = gatewayCode === "E00027"
+    && (response.transId === undefined || response.transId === "0")
+    && Array.isArray(response.errors) && codes.length === response.errors.length
+    && codes.length > 0 && codes.every((code) => code === "33");
+  const definitiveError = missingRequiredField ? "33" : codes.find((code) => definitiveRefundErrorCodes.has(code));
   if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
     throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
   }
@@ -178,7 +184,7 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
     .map((entry: unknown) => asObject(entry).code)
     .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code));
   if (refund && result.transactionResponse !== undefined) {
-    return refundResult(result, false);
+    return refundResult(result, false, providerCode);
   }
   if (providerCode && authFailureCodes.has(providerCode)) {
     throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.", providerCode);
@@ -191,6 +197,37 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
 
 function recordOrEmpty(value: unknown): Payload {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Payload : {};
+}
+
+const requiredFieldNames = new Map([
+  ["card number", "payment.creditCard.cardNumber"],
+  ["credit card number", "payment.creditCard.cardNumber"],
+  ["expiration date", "payment.creditCard.expirationDate"],
+  ["amount", "amount"],
+  ["first name", "billTo.firstName"],
+  ["last name", "billTo.lastName"],
+  ["address", "billTo.address"],
+  ["city", "billTo.city"],
+  ["state", "billTo.state"],
+  ["state/province", "billTo.state"],
+  ["zip", "billTo.zip"],
+  ["zip code", "billTo.zip"],
+  ["zip/postal code", "billTo.zip"],
+  ["postal code", "billTo.zip"],
+  ["country", "billTo.country"],
+  ["email", "customer.email"],
+]);
+
+function missingRequiredFieldName(errors: unknown): string | undefined {
+  if (!Array.isArray(errors)) return undefined;
+  for (const entry of errors) {
+    const { errorCode, errorText } = recordOrEmpty(entry);
+    if (normalizeNumericCode(errorCode) !== "33" || typeof errorText !== "string" || errorText.length > 128) continue;
+    // Match a complete validation message and return only a known request field.
+    const match = /^(?:the )?(?:(?:bill to|billing|customer) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
+    const field = match && requiredFieldNames.get(match[1].toLowerCase());
+    if (field) return field;
+  }
 }
 
 function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: string): GatewayEvidence {
@@ -212,7 +249,10 @@ function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: str
     }
   }
   const transId = transaction.transId;
+  const missingField = selectedCode === "33" && responseCode === "3"
+    ? missingRequiredFieldName(transaction.errors) : undefined;
   return {
+    ...(missingField ? { missingField } : {}),
     ...(gatewayCode ? { gatewayCode } : {}),
     ...(typeof responseCode === "string" && /^[1-4]$/.test(responseCode) ? { transactionResponseCode: responseCode } : {}),
     ...(transactionErrorCodes.size ? { transactionErrorCodes: [...transactionErrorCodes] } : {}),

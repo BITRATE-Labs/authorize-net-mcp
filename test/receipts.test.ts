@@ -262,7 +262,73 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     diagnostics?: Record<string, unknown>;
     cause?: { code: string; providerCode?: string };
   };
+  const missingFieldResponse = (
+    errors: Array<{ errorCode: string | number; errorText?: string }>,
+    transaction: Record<string, unknown> = {},
+  ) => ({
+    messages: gatewayError("E00027"),
+    transactionResponse: { responseCode: "3", transId: "0", errors, ...transaction },
+  });
+  const missingFieldDiagnostics = {
+    stage: "gateway", httpStatus: 200, gatewayCode: "E00027",
+    transactionResponseCode: "3", transactionErrorCodes: ["33"],
+  };
+  const zipError = { errorCode: "33", errorText: "Bill To Zip/Postal Code is required." };
+  const requiredFields = [
+    ["Card number", "payment.creditCard.cardNumber"],
+    ["The credit card number", "payment.creditCard.cardNumber"],
+    ["Expiration date", "payment.creditCard.expirationDate"],
+    ["Amount", "amount"],
+    ["Billing first name", "billTo.firstName"],
+    ["Billing last name", "billTo.lastName"],
+    ["Bill To Address", "billTo.address"],
+    ["Bill To City", "billTo.city"],
+    ["State", "billTo.state"],
+    ["Bill To State/Province", "billTo.state"],
+    ["ZIP", "billTo.zip"],
+    ["ZIP code", "billTo.zip"],
+    ["Bill To Zip/Postal Code", "billTo.zip"],
+    ["Billing postal code", "billTo.zip"],
+    ["Country", "billTo.country"],
+    ["Customer Email", "customer.email"],
+  ];
   const fixtures: Fixture[] = [
+    ...requiredFields.map(([label, missingField]): Fixture => ({
+      name: label + " maps to " + missingField,
+      write: () => Response.json(missingFieldResponse([{ errorCode: "33", errorText: label + " cannot be left blank." }])),
+      expected: "provider_error", code: "33", diagnostics: { ...missingFieldDiagnostics, missingField },
+    })),
+    { name: "validation rejection exposes a known field", write: () => Response.json(missingFieldResponse([zipError])),
+      expected: "provider_error", code: "33", diagnostics: { ...missingFieldDiagnostics, missingField: "billTo.zip" } },
+    { name: "numeric validation code and missing credit ID", write: () => Response.json(missingFieldResponse([
+      { errorCode: 33, errorText: "Customer Email cannot be left blank." },
+    ], { transId: undefined })), expected: "provider_error", code: "33",
+      diagnostics: { ...missingFieldDiagnostics, missingField: "customer.email" } },
+    { name: "unrecognized entries do not hide a later recognizable field", write: () => Response.json(missingFieldResponse([
+      ...Array.from({ length: 8 }, () => ({ errorCode: "33" })), zipError,
+    ])), expected: "provider_error", code: "33", diagnostics: { ...missingFieldDiagnostics, missingField: "billTo.zip" } },
+    { name: "oversized field text is ignored", write: () => Response.json(missingFieldResponse([
+      { errorCode: "33", errorText: " ".repeat(256) + zipError.errorText },
+    ])), expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
+    { name: "unknown field label stays private", write: () => Response.json(missingFieldResponse([
+      { errorCode: "33", errorText: "PRIVATE cannot be left blank." },
+    ])), expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
+    { name: "validation rejection without field text", write: () => Response.json(missingFieldResponse([{ errorCode: "33" }])),
+      expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
+    { name: "validation error with a credit ID remains uncertain", write: () => Response.json(missingFieldResponse([zipError], { transId: "90001" })),
+      expected: "completion_unknown", transactionId: "90001", diagnostics: { ...missingFieldDiagnostics, transactionId: "90001" } },
+    { name: "validation error with another processing reason remains uncertain", write: () => Response.json(missingFieldResponse([
+      zipError, { errorCode: "57" },
+    ])), expected: "completion_unknown", diagnostics: { ...missingFieldDiagnostics, transactionErrorCodes: ["33", "57"] } },
+    { name: "validation error in a non-2xx body remains uncertain", write: () => Response.json(missingFieldResponse([zipError]), { status: 400 }),
+      expected: "completion_unknown", diagnostics: { stage: "http_response", httpStatus: 400, unverifiedGateway: {
+        gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["33"],
+      } } },
+    { name: "validation reason conflicts with an approval envelope", write: () => Response.json({
+      ...missingFieldResponse([zipError]), messages: { ...ok, message: [{ code: "I00001" }] },
+    }), expected: "completion_unknown", diagnostics: {
+      stage: "gateway", httpStatus: 200, gatewayCode: "I00001", transactionResponseCode: "3", transactionErrorCodes: ["33"],
+    } },
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
     { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
@@ -365,7 +431,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
     const text = await response.text();
     assert.equal(response.status, 200, text);
-    assert.doesNotMatch(text, /PRIVATE/);
+    assert.doesNotMatch(text, /PRIVATE|cannot be left blank|is required/);
     return JSON.parse(text).value;
   };
 
