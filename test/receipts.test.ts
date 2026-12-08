@@ -281,6 +281,13 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       { errorCode: 33, errorText: "Customer Email cannot be left blank." },
     ], { transId: undefined })), expected: "provider_error", code: "33",
       diagnostics: { ...missingFieldDiagnostics, missingField: "customer.email" } },
+    { name: "credit card number label maps to the card number path", write: () => Response.json(missingFieldResponse([
+      { errorCode: "33", errorText: "Credit Card Number cannot be left blank." },
+    ])), expected: "provider_error", code: "33",
+      diagnostics: { ...missingFieldDiagnostics, missingField: "payment.creditCard.cardNumber" } },
+    { name: "oversized field text is ignored", write: () => Response.json(missingFieldResponse([
+      { errorCode: "33", errorText: " ".repeat(256) + zipError.errorText },
+    ])), expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
     { name: "unknown field label stays private", write: () => Response.json(missingFieldResponse([
       { errorCode: "33", errorText: "PRIVATE cannot be left blank." },
     ])), expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
@@ -402,7 +409,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
     const text = await response.text();
     assert.equal(response.status, 200, text);
-    assert.doesNotMatch(text, /PRIVATE|Bill To Zip|Customer Email/);
+    assert.doesNotMatch(text, /PRIVATE|Bill To Zip|Customer Email|Credit Card Number/);
     return JSON.parse(text).value;
   };
 

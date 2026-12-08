@@ -201,6 +201,7 @@ function recordOrEmpty(value: unknown): Payload {
 
 const requiredFieldNames = new Map([
   ["card number", "payment.creditCard.cardNumber"],
+  ["credit card number", "payment.creditCard.cardNumber"],
   ["expiration date", "payment.creditCard.expirationDate"],
   ["amount", "amount"],
   ["first name", "billTo.firstName"],
@@ -221,7 +222,7 @@ function missingRequiredFieldName(errors: unknown): string | undefined {
   if (!Array.isArray(errors)) return undefined;
   for (const entry of errors) {
     const { errorCode, errorText } = recordOrEmpty(entry);
-    if (normalizeNumericCode(errorCode) !== "33" || typeof errorText !== "string") continue;
+    if (normalizeNumericCode(errorCode) !== "33" || typeof errorText !== "string" || errorText.length > 128) continue;
     // Match a complete validation message and return only a known request field.
     const match = /^(?:(?:bill to|billing|customer) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
     const field = match && requiredFieldNames.get(match[1].toLowerCase());
