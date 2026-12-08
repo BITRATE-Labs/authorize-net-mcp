@@ -14,6 +14,14 @@ if (configuredEnvironment !== 'sandbox' && configuredEnvironment !== 'production
   process.exit(1);
 }
 const environment = configuredEnvironment;
+const refundBillingFields = (() => {
+  try {
+    return parseRefundBillingFields(process.env.AUTHORIZE_NET_REFUND_BILLING_FIELDS);
+  } catch {
+    console.error('AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field.');
+    process.exit(1);
+  }
+})();
 
 const readAnnotations = { readOnlyHint: true, openWorldHint: true };
 const discoveryAnnotations = { readOnlyHint: true, openWorldHint: false };
@@ -33,19 +41,14 @@ async function toolResult(run: () => Promise<Record<string, unknown>> | Record<s
   }
 }
 
-function merchantClient(signal: AbortSignal, allowWrites = false, operation?: string) {
+function merchantClient(signal: AbortSignal, allowWrites = false) {
   const apiLoginId = process.env.AUTHORIZE_NET_API_LOGIN_ID;
   const transactionKey = process.env.AUTHORIZE_NET_TRANSACTION_KEY;
   if (!apiLoginId || !transactionKey) {
     throw new ClientError('credentials_rejected', 'Set AUTHORIZE_NET_API_LOGIN_ID and AUTHORIZE_NET_TRANSACTION_KEY to run merchant operations.');
   }
   const webhookOrigin = allowWrites ? parseWebhookOrigin(process.env.AUTHORIZE_NET_WEBHOOK_DESTINATION_ORIGIN) : undefined;
-  let refundBillingFields;
-  try {
-    if (operation === 'refund_transaction') refundBillingFields = parseRefundBillingFields(process.env.AUTHORIZE_NET_REFUND_BILLING_FIELDS);
-  } catch {
-    throw new ClientError('invalid_input', 'AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field.');
-  }
+
   return createClient({ environment, apiLoginId, transactionKey, fetch: globalThis.fetch, signal, allowWrites, webhookOrigin, refundBillingFields });
 }
 
@@ -71,7 +74,7 @@ function createServer() {
       },
     }, (input, { signal }) => toolResult(async () => {
       const { operation, args } = parseDispatchInput(input, kind);
-      const result = await merchantClient(signal, kind === 'write', operation).execute(getOperation(operation), args);
+      const result = await merchantClient(signal, kind === 'write').execute(getOperation(operation), args);
       return { environment, operation, result };
     }));
   }

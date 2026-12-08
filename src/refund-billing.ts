@@ -36,6 +36,7 @@ export function requiredRefundBilling(original: Record<string, unknown>, require
     const source = original[parent];
     const value = source && typeof source === 'object' && Object.hasOwn(source, key)
       ? (source as Record<string, unknown>)[key] : undefined;
+    // The gateway documents billing fields as strings. A numeric ZIP may have lost leading zeroes.
     const text = typeof value === 'string' ? value.trim() : '';
     if (!text || text.length > fieldLimits[path] || /^[*xX]+$/.test(text) ||
       (path === 'customer.email' && !email.safeParse(text).success)) {

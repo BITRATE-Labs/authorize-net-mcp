@@ -46,7 +46,7 @@ test('merchant and transaction reads keep metadata while omitting credentials', 
   const result = tx.project({ transaction: { transId: '123', authAmount: '1.2300', payment: { creditCard: { cardNumber: 'XXXX1111' } }, customer: { email: 'private' }, authCode: 'private', responseReasonDescription: 'private' } }, tx.parse({ transId: '123' }));
   assert.deepEqual(result.transaction, {
     transId: '123', authAmount: '1.2300', payment: { creditCard: { cardNumber: 'XXXX1111' } },
-    customer: { email: 'private' }, authCode: 'private', responseReasonDescription: 'private',
+    customer: { email: 'private' }, responseReasonDescription: 'private',
   });
   assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
 });
@@ -73,7 +73,7 @@ test('transaction pages keep provider fields and the existing page coverage', ()
     const transactions = [{ transId: '123', order: { invoiceNumber: 'fixture-1' } }];
     const result = read.project({ transactions, totalNumInResultSet: 5, currency: 'USD' }, args);
     assert.deepEqual(result, {
-      transactions, totalNumInResultSet: 5, currency: 'USD',
+      transactions, totalNumInResultSet: 5, currency: { code: 'USD', source: 'Provider reporting response' },
       coverage: { limit: 1, offset: 2, scope: 'One provider page; other pages and later refunds are not included' },
     });
   }

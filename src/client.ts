@@ -13,6 +13,7 @@ const maxResponseBytes = 2 * 1024 * 1024;
 const errorBodyTimeoutMs = 1_000;
 const maxRequestBytes = 64 * 1024;
 const maxWriteResultBytes = 128 * 1024;
+const maxReadResultBytes = 1024 * 1024;
 const restPath = /^\/rest\/v1\/(?:eventtypes|webhooks(?:\/[a-f0-9-]{36}(?:\/pings)?)?|notifications(?:\/[a-f0-9-]{36})?)(?:\?[^#]*)?$/i;
 const authFailureCodes = new Set(["E00005", "E00006", "E00007", "E00008"]);
 const processingErrorCodes = new Set(["E00001", "E00027", "E00049"]);
@@ -408,14 +409,14 @@ export function createClient(config: ClientConfig) {
         : await requestRest(wire.method, wire.path, wire.body, writes);
       try {
         const projected = operation.project(response, parsed.data);
-        if (new TextEncoder().encode(JSON.stringify(projected)).length > (writes ? maxWriteResultBytes : maxResponseBytes)) {
-          throw new Error("Result limit exceeded.");
+        if (new TextEncoder().encode(JSON.stringify(projected)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
+          throw new ClientError("invalid_response", "The provider result exceeds the output size limit.");
         }
         return projected;
-      } catch {
+      } catch (cause) {
         const evidence = wire.family === "gateway" ? gatewayEvidence(response) : {};
         const error = writes ? uncertain(true, evidence.transactionId)
-          : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
+          : cause instanceof ClientError ? cause : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
         throw error.withDiagnostics({ stage: "projection", ...evidence });
       }
     },

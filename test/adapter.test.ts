@@ -41,16 +41,19 @@ test('exact transaction read keeps provider metadata and removes credentials and
   const transId = '99999999999999999999';
   const { client, calls } = mockClient([ok({ transaction: {
     transId, transactionStatus: 'settledSuccessfully', settleAmount: '10.01', customer: { email: 'private@example.test' },
-    payment: { creditCard: { cardNumber: '4111111111111111', cardCode: '999', cardType: 'Visa' } },
+    payment: {
+      creditCard: { cardNumber: '4111111111111111', cardCode: '999', cardType: 'Visa', expirationDate: '2036-04', trackData: 'hidden-track' },
+      bankAccount: { routingNumber: '123456780', accountNumber: 7654321 },
+    },
     billTo: { firstName: 'Synthetic' }, authCode: 'synthetic-authorization',
-    arbitraryProviderField: { observed: true, transactionKey: 'fixture-key' },
+    arbitraryProviderField: { observed: true, transactionKey: 'fixture-key', retryEndpoint: 'https://fixture:secret@example.test/path?token=fixture#fragment' },
   } })]);
   const result = await client.execute(getOperation('get_transaction'), { transId });
   assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId } });
   assert.deepEqual(result.transaction, {
     transId, transactionStatus: 'settledSuccessfully', settleAmount: '10.01', customer: { email: 'private@example.test' },
-    payment: { creditCard: { cardType: 'Visa' } }, billTo: { firstName: 'Synthetic' },
-    authCode: 'synthetic-authorization', arbitraryProviderField: { observed: true },
+    payment: { creditCard: { cardType: 'Visa' }, bankAccount: {} }, billTo: { firstName: 'Synthetic' },
+    arbitraryProviderField: { observed: true, retryEndpoint: 'https://example.test/path' },
   });
   assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
   assert.doesNotMatch(JSON.stringify(result), /4111111111111111|fixture-key|cardCode/);
@@ -130,7 +133,7 @@ test('linked refund reports all unusable required fields before dispatch', async
   const { client, calls } = mockClient([ok({ transaction: {
     transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
     payment: { creditCard: { cardNumber: 'XXXX1111' } },
-    billTo: { firstName: '****', zip: '   ' }, customer: { email: 'not-an-email' }, shipTo: { firstName: 'Wrong source' },
+    billTo: { firstName: '****', zip: 1234 }, customer: { email: 'not-an-email' }, shipTo: { firstName: 'Wrong source' },
   } })], { allowWrites: true, refundBillingFields: ['billTo.firstName', 'billTo.zip', 'customer.email'] });
   await assert.rejects(client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' }), {
     code: 'invalid_input',
@@ -212,6 +215,24 @@ test('read failures and oversized provider responses remain bounded and sanitize
     await assert.rejects(client.authenticate(), errorCode(expected));
     assert.equal(calls.length, 1);
   }
+});
+
+test('malformed read pages fail and large results have their own output cap', async () => {
+  const { client } = mockClient([
+    ok({ subscriptionDetails: { id: '77', status: 'active' }, totalNumInResultSet: 0 }),
+    ok({ transactions: { transId: '77' }, totalNumInResultSet: 0 }),
+    ok({ merchantLabel: 'x'.repeat(140_000) }),
+    ok({ merchantLabel: 'x'.repeat(1024 * 1024) }),
+  ]);
+  await assert.rejects(client.execute(getOperation('list_subscriptions'), {
+    searchType: 'subscriptionActive', paging: { limit: 1, offset: 2 },
+  }), errorCode('invalid_response'));
+  await assert.rejects(client.execute(getOperation('list_batch_transactions'), { batchId: '1' }), errorCode('invalid_response'));
+  const details = getOperation('get_merchant_details');
+  assert.equal(String((await client.execute(details, {})).merchantLabel).length, 140_000);
+  await assert.rejects(client.execute(details, {}), {
+    code: 'invalid_response', message: 'The provider result exceeds the output size limit.',
+  });
 });
 
 test('parallel reads retain their own provider references', async () => {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { gateway, unavailable, type Operation } from '../operation.js';
+import { gateway, providerPage, unavailable, type Operation } from '../operation.js';
 
 const id = z.string().regex(/^\d{1,20}$/);
 const utc = z.string().datetime();
@@ -31,11 +31,18 @@ function settlementInstant(value: unknown): number {
   const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value}Z` : value;
   return z.string().datetime().safeParse(normalized).success ? Date.parse(normalized) : NaN;
 }
+function reportingCurrency(value: unknown) {
+  return typeof value === 'string' && /^[A-Z]{3}$/.test(value)
+    ? { code: value, source: 'Provider reporting response' }
+    : { code: null, source: 'Not supplied by this reporting response' };
+}
+
 function pageCoverage(result: Record<string, unknown>, args: { paging: { limit: number; offset: number } }): Record<string, unknown> {
+  providerPage(result.transactions);
   return {
     ...result,
     coverage: { limit: args.paging.limit, offset: args.paging.offset, scope: 'One provider page; other pages and later refunds are not included' },
-    currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' },
+    currency: reportingCurrency(result.currency),
   };
 }
 
@@ -54,15 +61,14 @@ export const reporting: readonly Operation[] = [
       .refine((args) => Date.parse(args.firstSettlementDate) < Date.parse(args.lastSettlementDate) && Date.parse(args.lastSettlementDate) - Date.parse(args.firstSettlementDate) <= 31 * 86400000, 'Use an increasing UTC interval of at most 31 days'),
     build: (args) => ({ includeStatistics: args.includeStatistics, firstSettlementDate: args.firstSettlementDate, lastSettlementDate: args.lastSettlementDate }),
     transform: (result, args) => {
-      const returned = result.batchList ?? [];
-      if (!Array.isArray(returned)) throw new Error('Unexpected settlement batch list.');
+      const returned = providerPage(result.batchList);
       const first = Date.parse(args.firstSettlementDate);
       const last = Date.parse(args.lastSettlementDate);
       return {
         ...result,
         batchList: returned.filter((item) => settlementInstant(item.settlementTimeUTC) >= first && settlementInstant(item.settlementTimeUTC) < last),
         coverage: { firstSettlementDate: args.firstSettlementDate, lastSettlementDate: args.lastSettlementDate, endExclusive: true, timestampMissingCount: returned.filter((item) => !Number.isFinite(settlementInstant(item.settlementTimeUTC))).length },
-        currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' },
+        currency: reportingCurrency(result.currency),
       };
     },
   }),
@@ -87,12 +93,12 @@ export const reporting: readonly Operation[] = [
   gateway({
     id: 'get_transaction', title: 'Get exact transaction status and amounts', kind: 'read', request: 'getTransactionDetailsRequest',
     input: z.strictObject({ transId: id }), build: (args) => ({ transId: args.transId }),
-    transform: (result) => ({ ...result, currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' }, coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
+    transform: (result) => ({ ...result, currency: reportingCurrency(result.currency), coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
   }),
   gateway({
     id: 'get_batch_statistics', title: 'Get exact settled batch statistics', kind: 'read', request: 'getBatchStatisticsRequest',
     input: z.strictObject({ batchId: id }), build: (args) => ({ batchId: args.batchId }),
-    transform: (result) => ({ ...result, currency: result.currency ?? { code: null, source: 'Not supplied by this reporting response' } }),
+    transform: (result) => ({ ...result, currency: reportingCurrency(result.currency) }),
   }),
   gateway({
     id: 'get_account_updater_summary', title: 'Get monthly Account Updater summary', kind: 'read', request: 'getAUJobSummaryRequest',

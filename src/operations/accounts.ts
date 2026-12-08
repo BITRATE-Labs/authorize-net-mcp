@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalMoney, gateway, unavailable, type Operation } from '../operation.js';
+import { canonicalMoney, gateway, providerPage, unavailable, type Operation } from '../operation.js';
 
 const id = z.string().regex(/^[1-9][0-9]{0,19}$/);
 const text = (max: number) => z.string().max(max);
@@ -38,7 +38,7 @@ const subscription = z.strictObject({
 }).refine((v) => (v.trialAmount !== undefined) === (v.paymentSchedule.trialOccurrences !== undefined), 'Trial amount and trial occurrences must be supplied together');
 function subscriptionPage(result: Record<string, unknown>, args: { paging: { limit: number; offset: number } }) {
   const { limit, offset } = args.paging;
-  const returnedCount = Array.isArray(result.subscriptionDetails) ? result.subscriptionDetails.length : 0;
+  const returnedCount = providerPage(result.subscriptionDetails).length;
   const reported = result.totalNumInResultSet;
   const consumed = (offset - 1) * limit + returnedCount;
   // Later ARB pages can report zero even when they contain rows.
