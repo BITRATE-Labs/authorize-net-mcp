@@ -262,7 +262,44 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     diagnostics?: Record<string, unknown>;
     cause?: { code: string; providerCode?: string };
   };
+  const missingFieldResponse = (
+    errors: Array<{ errorCode: string | number; errorText?: string }>,
+    transaction: Record<string, unknown> = {},
+  ) => ({
+    messages: gatewayError("E00027"),
+    transactionResponse: { responseCode: "3", transId: "0", errors, ...transaction },
+  });
+  const missingFieldDiagnostics = {
+    stage: "gateway", httpStatus: 200, gatewayCode: "E00027",
+    transactionResponseCode: "3", transactionErrorCodes: ["33"],
+  };
+  const zipError = { errorCode: "33", errorText: "Bill To Zip/Postal Code is required." };
   const fixtures: Fixture[] = [
+    { name: "validation rejection exposes a known field", write: () => Response.json(missingFieldResponse([zipError])),
+      expected: "provider_error", code: "33", diagnostics: { ...missingFieldDiagnostics, missingField: "billTo.zip" } },
+    { name: "numeric validation code and missing credit ID", write: () => Response.json(missingFieldResponse([
+      { errorCode: 33, errorText: "Customer Email cannot be left blank." },
+    ], { transId: undefined })), expected: "provider_error", code: "33",
+      diagnostics: { ...missingFieldDiagnostics, missingField: "customer.email" } },
+    { name: "unknown field label stays private", write: () => Response.json(missingFieldResponse([
+      { errorCode: "33", errorText: "PRIVATE cannot be left blank." },
+    ])), expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
+    { name: "validation rejection without field text", write: () => Response.json(missingFieldResponse([{ errorCode: "33" }])),
+      expected: "provider_error", code: "33", diagnostics: missingFieldDiagnostics },
+    { name: "validation error with a credit ID remains uncertain", write: () => Response.json(missingFieldResponse([zipError], { transId: "90001" })),
+      expected: "completion_unknown", transactionId: "90001", diagnostics: { ...missingFieldDiagnostics, transactionId: "90001" } },
+    { name: "validation error with another processing reason remains uncertain", write: () => Response.json(missingFieldResponse([
+      zipError, { errorCode: "57" },
+    ])), expected: "completion_unknown", diagnostics: { ...missingFieldDiagnostics, transactionErrorCodes: ["33", "57"] } },
+    { name: "validation error in a non-2xx body remains uncertain", write: () => Response.json(missingFieldResponse([zipError]), { status: 400 }),
+      expected: "completion_unknown", diagnostics: { stage: "http_response", httpStatus: 400, unverifiedGateway: {
+        gatewayCode: "E00027", transactionResponseCode: "3", transactionErrorCodes: ["33"],
+      } } },
+    { name: "validation reason conflicts with an approval envelope", write: () => Response.json({
+      ...missingFieldResponse([zipError]), messages: { ...ok, message: [{ code: "I00001" }] },
+    }), expected: "completion_unknown", diagnostics: {
+      stage: "gateway", httpStatus: 200, gatewayCode: "I00001", transactionResponseCode: "3", transactionErrorCodes: ["33"],
+    } },
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
     { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
@@ -365,7 +402,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
     const text = await response.text();
     assert.equal(response.status, 200, text);
-    assert.doesNotMatch(text, /PRIVATE/);
+    assert.doesNotMatch(text, /PRIVATE|Bill To Zip|Customer Email/);
     return JSON.parse(text).value;
   };
 
