@@ -224,7 +224,7 @@ function missingRequiredFieldName(errors: unknown): string | undefined {
     const { errorCode, errorText } = recordOrEmpty(entry);
     if (normalizeNumericCode(errorCode) !== "33" || typeof errorText !== "string" || errorText.length > 128) continue;
     // Match a complete validation message and return only a known request field.
-    const match = /^(?:(?:bill to|billing|customer) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
+    const match = /^(?:the )?(?:(?:bill to|billing|customer) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
     const field = match && requiredFieldNames.get(match[1].toLowerCase());
     if (field) return field;
   }
