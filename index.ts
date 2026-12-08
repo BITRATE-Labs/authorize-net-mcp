@@ -28,6 +28,7 @@ export const merchant = defineProvider({
       throw new Error('Unsupported merchant connection method.');
     }
     parseWebhookOrigin(account.fields.webhookDestinationOrigin);
+    parseRefundBillingFields(account.fields.refundBillingFields);
     await createClient({
       environment: account.method,
       apiLoginId: account.fields.apiLoginId,

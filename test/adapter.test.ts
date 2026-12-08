@@ -55,7 +55,7 @@ test('exact transaction read keeps provider metadata and removes credentials and
     payment: { creditCard: { cardType: 'Visa' }, bankAccount: {} }, billTo: { firstName: 'Synthetic' },
     arbitraryProviderField: { observed: true, retryEndpoint: 'https://example.test/path' },
   });
-  assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
+  assert.deepEqual(result.currency, { code: null, source: 'No top-level currency code supplied by this reporting response' });
   assert.doesNotMatch(JSON.stringify(result), /4111111111111111|fixture-key|cardCode/);
 });
 
@@ -118,7 +118,7 @@ test('linked refund copies configured fields from the exact original without put
     ok({ transactionResponse: { responseCode: '1', transId: '77', billTo: { firstName: 'Synthetic' } } }),
   ], {
     allowWrites: true,
-    refundBillingFields: parseRefundBillingFields('billTo.firstName, billTo.zip, customer.email, billTo.firstName'),
+    refundBillingFields: parseRefundBillingFields('billTo.firstName, billTo.zip,, customer.email, billTo.firstName,'),
   });
   const result = await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
   assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '70' } });
@@ -230,8 +230,12 @@ test('malformed read pages fail and large results have their own output cap', as
   await assert.rejects(client.execute(getOperation('list_batch_transactions'), { batchId: '1' }), errorCode('invalid_response'));
   const details = getOperation('get_merchant_details');
   assert.equal(String((await client.execute(details, {})).merchantLabel).length, 140_000);
-  await assert.rejects(client.execute(details, {}), {
-    code: 'invalid_response', message: 'The provider result exceeds the output size limit.',
+  await assert.rejects(client.execute(details, {}), (error: unknown) => {
+    assert.ok(error instanceof ClientError);
+    assert.equal(error.code, 'invalid_response');
+    assert.equal(error.diagnostics?.stage, 'output_size');
+    assert.match(error.message, /Use a smaller page/);
+    return true;
   });
 });
 

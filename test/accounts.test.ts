@@ -90,6 +90,17 @@ test('CIM and ARB preserve provider metadata and billing information', () => {
   });
 });
 
+test('profile reads omit eCheck identity verification fields while preserving billing and masked instruments', () => {
+  const read = operation('get_customer_payment_profile');
+  const billTo = { firstName: 'Fixture', state: 'IN' };
+  const payment = { bankAccount: { accountNumber: 'XXXX2345' } };
+  const gateway = { paymentProfile: {
+    billTo, payment, taxId: 'fixture-tax-id', ssn: 'fixture-ssn',
+    driversLicense: { number: 'fixture-license', state: 'IN', dateOfBirth: 'fixture-birth-date' },
+  } };
+  assert.deepEqual(read.project(gateway, {}), { paymentProfile: { billTo, payment } });
+});
+
 test('CIM validation is a write, has no card-code argument, and lists are bounded', () => {
   const validation = operation('validate_customer_payment_profile');
   assert.equal(validation.kind, 'write');

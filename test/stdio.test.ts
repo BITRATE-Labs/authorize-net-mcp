@@ -56,7 +56,7 @@ test('standard MCP stdio client discovers and calls production reads and writes'
       environment: 'production', operation: 'get_transaction',
       result: { messages: { resultCode: 'Ok', message: [{ code: 'I00001' }] },
         transaction: { transId: '12', transactionStatus: 'settledSuccessfully', settleAmount: '5.99', billTo: { email: 'hidden@example.invalid' } },
-        currency: { code: null, source: 'Not supplied by this reporting response' },
+        currency: { code: null, source: 'No top-level currency code supplied by this reporting response' },
         coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' },
     });
     const schedule = await client.callTool({ name: 'get_subscription_schedules', arguments: { subscriptionIds: ['1', '2'] } });

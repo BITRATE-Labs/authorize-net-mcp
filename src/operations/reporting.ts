@@ -31,10 +31,16 @@ function settlementInstant(value: unknown): number {
   const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value}Z` : value;
   return z.string().datetime().safeParse(normalized).success ? Date.parse(normalized) : NaN;
 }
-function reportingCurrency(value: unknown) {
-  return typeof value === 'string' && /^[A-Z]{3}$/.test(value)
-    ? { code: value, source: 'Provider reporting response' }
-    : { code: null, source: 'Not supplied by this reporting response' };
+function reportingCurrency(result: Record<string, unknown>) {
+  const value = result.currency;
+  const nestedCode = value && typeof value === 'object' && 'code' in value ? value.code : undefined;
+  const code = [value, nestedCode, result.currencyCode]
+    .find((candidate): candidate is string => typeof candidate === 'string' && /^[A-Z]{3}$/.test(candidate)) ?? null;
+  return {
+    code,
+    source: code ? 'Provider reporting response' : 'No top-level currency code supplied by this reporting response',
+    ...(value !== undefined && value !== code ? { providerValue: value } : {}),
+  };
 }
 
 function pageCoverage(result: Record<string, unknown>, args: { paging: { limit: number; offset: number } }): Record<string, unknown> {
@@ -42,7 +48,7 @@ function pageCoverage(result: Record<string, unknown>, args: { paging: { limit: 
   return {
     ...result,
     coverage: { limit: args.paging.limit, offset: args.paging.offset, scope: 'One provider page; other pages and later refunds are not included' },
-    currency: reportingCurrency(result.currency),
+    currency: reportingCurrency(result),
   };
 }
 
@@ -68,7 +74,7 @@ export const reporting: readonly Operation[] = [
         ...result,
         batchList: returned.filter((item) => settlementInstant(item.settlementTimeUTC) >= first && settlementInstant(item.settlementTimeUTC) < last),
         coverage: { firstSettlementDate: args.firstSettlementDate, lastSettlementDate: args.lastSettlementDate, endExclusive: true, timestampMissingCount: returned.filter((item) => !Number.isFinite(settlementInstant(item.settlementTimeUTC))).length },
-        currency: reportingCurrency(result.currency),
+        currency: reportingCurrency(result),
       };
     },
   }),
@@ -93,12 +99,12 @@ export const reporting: readonly Operation[] = [
   gateway({
     id: 'get_transaction', title: 'Get exact transaction status and amounts', kind: 'read', request: 'getTransactionDetailsRequest',
     input: z.strictObject({ transId: id }), build: (args) => ({ transId: args.transId }),
-    transform: (result) => ({ ...result, currency: reportingCurrency(result.currency), coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
+    transform: (result) => ({ ...result, currency: reportingCurrency(result), coverage: 'Exact transaction; does not establish every linked refund or remaining refundable balance' }),
   }),
   gateway({
     id: 'get_batch_statistics', title: 'Get exact settled batch statistics', kind: 'read', request: 'getBatchStatisticsRequest',
     input: z.strictObject({ batchId: id }), build: (args) => ({ batchId: args.batchId }),
-    transform: (result) => ({ ...result, currency: reportingCurrency(result.currency) }),
+    transform: (result) => ({ ...result, currency: reportingCurrency(result) }),
   }),
   gateway({
     id: 'get_account_updater_summary', title: 'Get monthly Account Updater summary', kind: 'read', request: 'getAUJobSummaryRequest',

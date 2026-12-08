@@ -31,7 +31,7 @@ type GatewayEvidence = {
   transactionId?: string;
 };
 type FailureDiagnostics = GatewayEvidence & {
-  stage: "fetch" | "http_response" | "decode" | "gateway" | "projection";
+  stage: "fetch" | "http_response" | "decode" | "gateway" | "projection" | "output_size";
   httpStatus?: number;
   unverifiedGateway?: GatewayEvidence;
 };
@@ -410,13 +410,16 @@ export function createClient(config: ClientConfig) {
       try {
         const projected = operation.project(response, parsed.data);
         if (new TextEncoder().encode(JSON.stringify(projected)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
-          throw new ClientError("invalid_response", "The provider result exceeds the output size limit.");
+          if (writes) throw new Error("Result limit exceeded.");
+          throw new ClientError("invalid_response", "The provider result exceeds the output size limit. Use a smaller page if paging is available.")
+            .withDiagnostics({ stage: "output_size" });
         }
         return projected;
       } catch (cause) {
+        if (cause instanceof ClientError && cause.diagnostics?.stage === "output_size") throw cause;
         const evidence = wire.family === "gateway" ? gatewayEvidence(response) : {};
         const error = writes ? uncertain(true, evidence.transactionId)
-          : cause instanceof ClientError ? cause : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
+          : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
         throw error.withDiagnostics({ stage: "projection", ...evidence });
       }
     },

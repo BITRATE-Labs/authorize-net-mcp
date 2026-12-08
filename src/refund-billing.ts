@@ -21,7 +21,7 @@ function isRefundBillingField(field: string): field is RefundBillingField {
 
 export function parseRefundBillingFields(value: string | undefined): RefundBillingField[] {
   if (!value?.trim()) return [];
-  const fields = value.split(',').map(field => field.trim());
+  const fields = value.split(',').map(field => field.trim()).filter(Boolean);
   if (!fields.every(isRefundBillingField)) throw new PreflightError('The merchant refund billing field setting contains an unknown field.');
   return [...new Set(fields)];
 }

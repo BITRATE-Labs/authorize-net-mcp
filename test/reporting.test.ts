@@ -48,7 +48,7 @@ test('merchant and transaction reads keep metadata while omitting credentials', 
     transId: '123', authAmount: '1.2300', payment: { creditCard: { cardNumber: 'XXXX1111' } },
     customer: { email: 'private' }, responseReasonDescription: 'private',
   });
-  assert.deepEqual(result.currency, { code: null, source: 'Not supplied by this reporting response' });
+  assert.deepEqual(result.currency, { code: null, source: 'No top-level currency code supplied by this reporting response' });
 });
 
 test('Account Updater normalizes singleton and repeated changes and keeps masked data', () => {
@@ -72,6 +72,10 @@ test('transaction pages keep provider fields and the existing page coverage', ()
     const args = read.parse({ ...extra, paging: { limit: 1, offset: 2 } });
     const transactions = [{ transId: '123', order: { invoiceNumber: 'fixture-1' } }];
     const result = read.project({ transactions, totalNumInResultSet: 5, currency: 'USD' }, args);
+    const providerValue = { code: 'USD', reportingMarker: true };
+    assert.deepEqual(read.project({ transactions, currency: providerValue }, args).currency, {
+      code: 'USD', source: 'Provider reporting response', providerValue,
+    });
     assert.deepEqual(result, {
       transactions, totalNumInResultSet: 5, currency: { code: 'USD', source: 'Provider reporting response' },
       coverage: { limit: 1, offset: 2, scope: 'One provider page; other pages and later refunds are not included' },

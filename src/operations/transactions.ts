@@ -17,7 +17,7 @@ const continuationInput = z.strictObject({
   transactionId: reference,
   payerId: z.string().regex(/^[A-Za-z0-9]{1,64}$/),
 });
-// Never project free text, account numbers, auth codes, or secureAcceptance URLs.
+// Write responses omit free text, account numbers, auth codes, and secureAcceptance URLs.
 const transactionOutput = {
   transactionResponse: {
     responseCode: true, rawResponseCode: true, transId: true, refTransID: true,

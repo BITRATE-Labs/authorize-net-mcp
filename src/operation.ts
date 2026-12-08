@@ -74,6 +74,7 @@ const credentials = new Set([
   "checkouturl", "redirecturl", "secureacceptanceurl",
   "authcode", "cardcode", "securitycode", "cvv", "cvv2", "cvc", "cvc2", "cid", "ccv", "cavv", "cryptogram",
   "trackdata", "track1", "track2", "track1data", "track2data",
+  "taxid", "ssn", "driverslicense", "dateofbirth",
 ]);
 const instrumentNumbers = new Set(["cardnumber", "accountnumber", "bankaccountnumber", "routingnumber", "abaroutingnumber", "pan"]);
 
