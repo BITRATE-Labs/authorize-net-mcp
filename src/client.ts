@@ -1,5 +1,4 @@
 import { asObject, PreflightError, type BuildContext, type Operation } from "./operation.js";
-import type { RefundBillingField } from "./refund-billing.js";
 
 type Payload = Record<string, unknown>;
 type NumberSource = { source?: string };
@@ -72,7 +71,6 @@ interface ClientConfig {
   signal?: AbortSignal;
   allowWrites?: boolean;
   onWriteDispatch?: () => void;
-  refundBillingFields?: readonly RefundBillingField[];
   webhookOrigin?: string;
   hostedReturnOrigin?: string;
 }
@@ -364,7 +362,6 @@ export function createClient(config: ClientConfig) {
   }
 
   const context: BuildContext = {
-    refundBillingFields: config.refundBillingFields,
     webhookOrigin: config.webhookOrigin,
     hostedReturnOrigin: config.hostedReturnOrigin,
     readTransaction: async (transId) =>

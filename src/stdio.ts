@@ -5,7 +5,6 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { describeOperation, getOperation, listOperations } from './catalog.js';
 import { ClientError, createClient } from './client.js';
-import { parseRefundBillingFields } from './refund-billing.js';
 import { describeInput, dispatchInput, listInput, parseDispatchInput, parseWebhookOrigin, readSubscriptionSchedules, scheduleInput } from './tools.js';
 
 const configuredEnvironment = process.env.AUTHORIZE_NET_ENVIRONMENT ?? 'sandbox';
@@ -14,14 +13,6 @@ if (configuredEnvironment !== 'sandbox' && configuredEnvironment !== 'production
   process.exit(1);
 }
 const environment = configuredEnvironment;
-const refundBillingFields = (() => {
-  try {
-    return parseRefundBillingFields(process.env.AUTHORIZE_NET_REFUND_BILLING_FIELDS);
-  } catch {
-    console.error('AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field.');
-    process.exit(1);
-  }
-})();
 
 const readAnnotations = { readOnlyHint: true, openWorldHint: true };
 const discoveryAnnotations = { readOnlyHint: true, openWorldHint: false };
@@ -49,7 +40,7 @@ function merchantClient(signal: AbortSignal, allowWrites = false) {
   }
   const webhookOrigin = allowWrites ? parseWebhookOrigin(process.env.AUTHORIZE_NET_WEBHOOK_DESTINATION_ORIGIN) : undefined;
 
-  return createClient({ environment, apiLoginId, transactionKey, fetch: globalThis.fetch, signal, allowWrites, webhookOrigin, refundBillingFields });
+  return createClient({ environment, apiLoginId, transactionKey, fetch: globalThis.fetch, signal, allowWrites, webhookOrigin });
 }
 
 function createServer() {

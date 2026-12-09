@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createClient, ClientError } from '../src/client.js';
 import { getOperation, operations } from '../src/catalog.js';
-import { parseRefundBillingFields, type RefundBillingField } from '../src/refund-billing.js';
 
 // Dummy credentials establish wire behavior only. No provider connection is made.
 const auth = { name: 'fixture-login', transactionKey: 'fixture-key' };
 const ok = (extra: Record<string, unknown> = {}) => ({ messages: { resultCode: 'Ok', message: [{ code: 'I00001', text: 'secret-free-text' }] }, ...extra });
-function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal; refundBillingFields?: RefundBillingField[] } = {}) {
+function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal } = {}) {
   const calls: { url: string; init: RequestInit; body: Record<string, unknown> | undefined }[] = [];
   const fetch: typeof globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), init, body: init.body ? JSON.parse(String(init.body)) : undefined });
@@ -106,45 +105,47 @@ test('held and declined transaction outcomes are preserved even when gateway res
   }
 });
 
-test('linked refund copies configured fields from the exact original without putting values in the response', async () => {
+test('linked refund copies populated fields from the exact original without putting values in the response', async () => {
   const { client, calls } = mockClient([
     ok({ transaction: {
       transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
       payment: { creditCard: { cardNumber: 'XXXX1111' } },
-      billTo: { firstName: 'Synthetic', lastName: 'Fixture', zip: '00000', address: 'Unused' },
-      customer: { email: 'fixture@example.test', id: 'unused' },
+      billTo: { zip: '00000', phoneNumber: '5550100', lastName: 'Fixture', country: 'US', firstName: 'Synthetic', address: '' },
+      customer: { email: 'fixture@example.test', id: 'FIXTURE70', taxId: 'never-forward' },
       shipTo: { firstName: 'Other place' },
     } }),
     ok({ transactionResponse: { responseCode: '1', transId: '77', billTo: { firstName: 'Synthetic' } } }),
-  ], {
-    allowWrites: true,
-    refundBillingFields: parseRefundBillingFields('billTo.zip, customer.email,, billTo.firstName, billTo.zip,'),
-  });
+  ], { allowWrites: true });
   const result = await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
   assert.deepEqual(calls[0]!.body, { getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '70' } });
   const request = JSON.parse(String(calls[1]!.init.body));
   const transaction = request.createTransactionRequest.transactionRequest;
-  assert.deepEqual(Object.keys(transaction), ['transactionType', 'amount', 'payment', 'refTransId', 'customer', 'billTo']);
-  assert.deepEqual(Object.keys(transaction.billTo), ['firstName', 'zip']);
+  assert.deepEqual(Object.keys(transaction), ['transactionType', 'amount', 'payment', 'refTransId', 'customer', 'billTo', 'transactionSettings']);
+  assert.deepEqual(Object.keys(transaction.billTo), ['firstName', 'lastName', 'zip', 'country', 'phoneNumber']);
   assert.deepEqual(request, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
     transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
-    refTransId: '70', customer: { email: 'fixture@example.test' }, billTo: { firstName: 'Synthetic', zip: '00000' },
+    refTransId: '70', customer: { id: 'FIXTURE70', email: 'fixture@example.test' },
+    billTo: { firstName: 'Synthetic', lastName: 'Fixture', zip: '00000', country: 'US', phoneNumber: '5550100' },
+    transactionSettings: { setting: [{ settingName: 'emailCustomer', settingValue: 'false' }] },
   } } });
   assert.deepEqual(result, { transactionResponse: { responseCode: '1', transId: '77' } });
 });
 
-test('linked refund reports all unusable required fields before dispatch', async () => {
-  const { client, calls } = mockClient([ok({ transaction: {
-    transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
-    payment: { creditCard: { cardNumber: 'XXXX1111' } },
-    billTo: { firstName: '****', zip: 1234 }, customer: { email: 'not-an-email' }, shipTo: { firstName: 'Wrong source' },
-  } })], { allowWrites: true, refundBillingFields: ['billTo.firstName', 'billTo.zip', 'customer.email'] });
-  await assert.rejects(client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' }), {
-    code: 'invalid_input',
-    message: 'Original transaction billing fields unavailable: billTo.firstName, billTo.zip, customer.email.',
-  });
-  assert.equal(calls.length, 1);
-  assert.throws(() => parseRefundBillingFields('shipTo.firstName'), { message: 'The merchant refund billing field setting contains an unknown field.' });
+test('linked refund omits malformed optional values and never falls back to shipping details', async () => {
+  const { client, calls } = mockClient([
+    ok({ transaction: {
+      transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
+      payment: { creditCard: { cardNumber: 'XXXX1111' } },
+      billTo: { firstName: '****', zip: 1234 }, customer: { email: 'not-an-email', id: 'bad-id' },
+      shipTo: { firstName: 'Wrong source' },
+    } }),
+    ok({ transactionResponse: { responseCode: '1', transId: '77' } }),
+  ], { allowWrites: true });
+  await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
+  assert.deepEqual(calls[1]!.body, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
+    transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
+    refTransId: '70',
+  } } });
 });
 
 test('capture re-reads eligibility and refuses a drifted state before transmission', async () => {

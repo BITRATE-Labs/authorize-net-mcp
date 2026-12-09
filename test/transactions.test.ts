@@ -107,7 +107,7 @@ test('PayPal continuations reject amount overrides and require matching trusted 
     assert.throws(() => op.input.parse({ ...args, amount: '99.00' }));
     const original = { transId: '123', transactionType: originalType };
     const paypal = { transId: '123', accountType: 'PayPal', responseCode: '1', secureAcceptance: { payerID: 'BUYER123' } };
-    assert.deepEqual(await op.build(args, { ...context(original, paypal), refundBillingFields: ['billTo.firstName'] }), {
+    assert.deepEqual(await op.build(args, context(original, paypal)), {
       transactionRequest: { transactionType: wireType, payment: { payPal: { payerID: 'BUYER123' } }, refTransId: '123' },
     });
     for (const evidence of [
@@ -129,7 +129,7 @@ test('PayPal capture, void and refund require provider instrument proof and exac
   ] as const) {
     const op = operation(id);
     const args = op.input.parse({ transactionId: '123', ...(id === 'paypal_void' ? {} : { amount: '4.25' }) });
-    assert.deepEqual(await op.build(args, { ...context(original, paypal), refundBillingFields: ['billTo.firstName'] }), {
+    assert.deepEqual(await op.build(args, context(original, paypal)), {
       transactionRequest: { transactionType: wireType, ...(id === 'paypal_void' ? {} : { amount: '4.25' }), refTransId: '123' },
     });
     await assert.rejects(() => op.build(args, context(original, { ...paypal, accountType: 'Visa' })));
