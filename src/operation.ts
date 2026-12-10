@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RefundBillingField } from "./refund-billing.js";
 
 export type OperationKind = "read" | "write";
 export class PreflightError extends Error {}
@@ -10,6 +11,7 @@ export type Projection =
   | ((value: unknown) => unknown);
 
 export interface BuildContext {
+  refundBillingFields?: readonly RefundBillingField[];
   webhookOrigin?: string;
   hostedReturnOrigin?: string;
   readTransaction(id: string): Promise<Payload>;

@@ -27,6 +27,7 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     cwd,
     env: {
       AUTHORIZE_NET_ENVIRONMENT: 'production',
+      AUTHORIZE_NET_REFUND_BILLING_FIELDS: 'billTo.firstName',
       ...env,
     },
     stderr: 'pipe',
@@ -92,6 +93,19 @@ test('standard MCP stdio client discovers and calls production reads and writes'
   } finally {
     await client.close();
   }
+});
+
+test('standalone server rejects an invalid refund billing setting before opening a transport', { timeout: 10000 }, async () => {
+  const child = spawn(process.execPath, args, {
+    cwd, env: { ...process.env, ...env, AUTHORIZE_NET_REFUND_BILLING_FIELDS: 'invalid-field-fixture' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
+  const [code] = await once(child, 'close', { signal: AbortSignal.timeout(5000) });
+  assert.equal(code, 1);
+  assert.match(diagnostics, /AUTHORIZE_NET_REFUND_BILLING_FIELDS contains an unknown field/);
+  assert.doesNotMatch(diagnostics, /invalid-field-fixture/);
 });
 
 test('Streamable HTTP exposes sandbox reads and writes over loopback', { timeout: 10000 }, async () => {

@@ -128,7 +128,7 @@ const direct: Operation[] = [
         amount: args.amount,
         payment: { creditCard: { cardNumber: lastFour, expirationDate: 'XXXX' } },
         refTransId: args.transactionId,
-        ...originalRefundBilling(original),
+        ...originalRefundBilling(original, ctx.refundBillingFields),
       });
     }, output: transactionOutput,
   }),

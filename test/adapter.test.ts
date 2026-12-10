@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createClient, ClientError } from '../src/client.js';
 import { getOperation, operations } from '../src/catalog.js';
+import { parseRefundBillingFields, type RefundBillingField } from '../src/refund-billing.js';
 
 // Dummy credentials establish wire behavior only. No provider connection is made.
 const auth = { name: 'fixture-login', transactionKey: 'fixture-key' };
 const ok = (extra: Record<string, unknown> = {}) => ({ messages: { resultCode: 'Ok', message: [{ code: 'I00001', text: 'secret-free-text' }] }, ...extra });
-function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal } = {}) {
+function mockClient(responses: unknown[] = [ok()], options: { allowWrites?: boolean; webhookOrigin?: string; signal?: AbortSignal; refundBillingFields?: RefundBillingField[] } = {}) {
   const calls: { url: string; init: RequestInit; body: Record<string, unknown> | undefined }[] = [];
   const fetch: typeof globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), init, body: init.body ? JSON.parse(String(init.body)) : undefined });
@@ -136,7 +137,7 @@ test('linked refund omits malformed optional values and never falls back to ship
     ok({ transaction: {
       transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
       payment: { creditCard: { cardNumber: 'XXXX1111' } },
-      billTo: { firstName: '****', zip: 1234 }, customer: { email: 'not-an-email', id: 'bad-id' },
+      billTo: { firstName: '****', zip: 1234, lastName: 'Fixture' }, customer: { email: 'not-an-email', id: 'bad-id' },
       shipTo: { firstName: 'Wrong source' },
     } }),
     ok({ transactionResponse: { responseCode: '1', transId: '77' } }),
@@ -144,7 +145,23 @@ test('linked refund omits malformed optional values and never falls back to ship
   await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
   assert.deepEqual(calls[1]!.body, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
     transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
-    refTransId: '70',
+    refTransId: '70', billTo: { lastName: 'Fixture' },
+  } } });
+});
+
+test('linked refund leaves email receipts to the gateway when the merchant requires email', async () => {
+  const { client, calls } = mockClient([
+    ok({ transaction: {
+      transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
+      payment: { creditCard: { cardNumber: 'XXXX1111' } },
+      billTo: { firstName: 'Synthetic' }, customer: { email: 'fixture@example.test' },
+    } }),
+    ok({ transactionResponse: { responseCode: '1', transId: '77' } }),
+  ], { allowWrites: true, refundBillingFields: parseRefundBillingFields('customer.email, billTo.firstName,customer.email,') });
+  await client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' });
+  assert.deepEqual(calls[1]!.body, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
+    transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
+    refTransId: '70', customer: { email: 'fixture@example.test' }, billTo: { firstName: 'Synthetic' },
   } } });
 });
 

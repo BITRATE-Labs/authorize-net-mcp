@@ -3,6 +3,7 @@ import {
 } from 'apps';
 import { z } from 'zod';
 import { ClientError, createClient } from './src/client.js';
+import { parseRefundBillingFields } from './src/refund-billing.js';
 import { PreflightError } from './src/operation.js';
 import { describeOperation, getOperation, listOperations } from './src/catalog.js';
 import { parseDescribeInput, parseDispatchInput, parseListInput, parseWebhookOrigin, readSubscriptionSchedules } from './src/tools.js';
@@ -11,6 +12,7 @@ import { createSqlReceiptStore, NotSubmittedError, runReceiptedMutation } from '
 const fields = object({
   apiLoginId: string({ minLength: 1, title: 'API Login ID' }),
   transactionKey: string({ minLength: 1, title: 'Transaction Key' }),
+  refundBillingFields: plain(string({ title: 'Required refund billing fields', description: 'Optional comma-separated original transaction paths, such as billTo.firstName, for this merchant.' }).optional()),
   webhookDestinationOrigin: plain(string({ title: 'Webhook destination origin', description: 'Optional merchant-controlled canonical HTTPS origin, for example https://hooks.example.com' }).optional()),
 });
 
@@ -26,6 +28,7 @@ export const merchant = defineProvider({
       throw new Error('Unsupported merchant connection method.');
     }
     parseWebhookOrigin(account.fields.webhookDestinationOrigin);
+    parseRefundBillingFields(account.fields.refundBillingFields);
     await createClient({
       environment: account.method,
       apiLoginId: account.fields.apiLoginId,
@@ -130,6 +133,7 @@ export default defineApp(requirements, async (evaluation) => {
               signal: ctx.signal, allowWrites: true,
               onWriteDispatch: () => { dispatched = true; },
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
+              refundBillingFields: operation === 'refund_transaction' ? parseRefundBillingFields(account.fields.refundBillingFields) : undefined,
             }).execute(getOperation(operation), args);
             const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
             if (isRefund && String(transaction?.responseCode) === '4') {
