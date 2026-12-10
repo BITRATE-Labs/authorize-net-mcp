@@ -62,7 +62,7 @@ The `read` tool returns the provider's successful result fields, including billi
 
 Linked card refunds reuse populated billing and customer fields accepted by Authorize.net from the exact settled original charge. The original reference and masked last four still identify the payment. Absent or unusable optional values are omitted. If the original supplies an email address, the request suppresses customer email receipts unless the merchant explicitly requires `customer.email`, in which case the gateway receipt policy applies.
 
-Merchants can keep using **Required refund billing fields** on their Executor connection or `AUTHORIZE_NET_REFUND_BILLING_FIELDS` in the standalone server. Supported paths are `billTo.firstName`, `billTo.lastName`, `billTo.address`, `billTo.city`, `billTo.state`, `billTo.zip`, `billTo.country`, and `customer.email`. If a configured field is missing or unusable on the original charge, the connector names the field and stops before submitting the refund.
+Merchants can keep using **Required refund billing fields** on their Executor connection or `AUTHORIZE_NET_REFUND_BILLING_FIELDS` in the standalone server. Supported paths are `billTo.firstName`, `billTo.lastName`, `billTo.address`, `billTo.city`, `billTo.state`, `billTo.zip`, `billTo.country`, `customer.id`, and `customer.email`. If a configured field is missing or unusable on the original charge, the connector names the field and stops before submitting the refund.
 
 A Transaction Key can authorize financial operations at Authorize.net. The operation catalog and runtime enforce read and write limits. Keep keys scoped to the intended merchant and environment. [Authorize.net credential setup](https://developer.authorize.net/hello_world/common_setup_questions.html)
 

@@ -304,6 +304,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     ["Bill To Zip/Postal Code", "billTo.zip"],
     ["Billing postal code", "billTo.zip"],
     ["Country", "billTo.country"],
+    ["Customer ID", "customer.id"],
     ["Customer Email", "customer.email"],
   ];
   const fixtures: Fixture[] = [
@@ -460,15 +461,15 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
   };
 
   fixture = { name: "required original billing data is unavailable", expected: "not_submitted" };
-  const missing = await call("10000", "1.25", "billTo.zip, billTo.firstName");
+  const missing = await call("10000", "1.25", "billTo.zip, customer.id, billTo.firstName");
   assert.equal(missing.status, "not_submitted");
   assert.equal(missing.error.code, "invalid_input");
-  assert.equal(missing.error.message, "Original transaction billing fields unavailable: billTo.firstName, billTo.zip.");
+  assert.equal(missing.error.message, "Original transaction billing fields unavailable: billTo.firstName, billTo.zip, customer.id.");
   assert.equal(missing.receipt, undefined);
   assert.deepEqual(requests, ["lookup"]);
   fixture = { name: "required billing data becomes available", expected: "succeeded", write: approved,
-    lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, billTo: { firstName: "Synthetic", zip: "00000" } } }) };
-  const recovered = await call("10000", "1.25", "billTo.zip, billTo.firstName");
+    lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, billTo: { firstName: "Synthetic", zip: "00000" }, customer: { id: "FIXTURE" } } }) };
+  const recovered = await call("10000", "1.25", "billTo.zip, customer.id, billTo.firstName");
   assert.equal(recovered.receipt.state, "succeeded");
   assert.equal(recovered.replayed, false);
   assert.deepEqual(requests, ["lookup", "lookup", "refundTransaction"]);

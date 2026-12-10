@@ -218,6 +218,7 @@ const requiredFieldNames = new Map([
   ["zip/postal code", "billTo.zip"],
   ["postal code", "billTo.zip"],
   ["country", "billTo.country"],
+  ["customer id", "customer.id"],
   ["email", "customer.email"],
 ]);
 
@@ -227,8 +228,9 @@ function missingRequiredFieldName(errors: unknown): string | undefined {
     const { errorCode, errorText } = recordOrEmpty(entry);
     if (normalizeNumericCode(errorCode) !== "33" || typeof errorText !== "string" || errorText.length > 128) continue;
     // Match a complete validation message and return only a known request field.
-    const match = /^(?:the )?(?:(?:bill to|billing|customer) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
-    const field = match && requiredFieldNames.get(match[1].toLowerCase());
+    const match = /^(?:the )?(?:(?:bill to|billing) )?([a-z /]+?) (?:cannot be left blank|is required)\.?$/i.exec(errorText.trim());
+    const label = match?.[1].toLowerCase();
+    const field = label && (requiredFieldNames.get(label) ?? requiredFieldNames.get(label.replace(/^customer /, "")));
     if (field) return field;
   }
 }

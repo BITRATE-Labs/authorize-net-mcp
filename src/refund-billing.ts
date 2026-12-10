@@ -9,7 +9,7 @@ const billToLimits = {
 const emailAddress = z.email();
 const configurableFields = [
   'billTo.firstName', 'billTo.lastName', 'billTo.address', 'billTo.city',
-  'billTo.state', 'billTo.zip', 'billTo.country', 'customer.email',
+  'billTo.state', 'billTo.zip', 'billTo.country', 'customer.id', 'customer.email',
 ] as const;
 export type RefundBillingField = (typeof configurableFields)[number];
 
@@ -41,9 +41,10 @@ export function originalRefundBilling(original: Record<string, unknown>, require
     ...(id && /^[A-Za-z0-9]+$/.test(id) ? { id } : {}),
     ...(email && emailAddress.safeParse(email).success ? { email } : {}),
   };
-  const missing = required.filter(field => field === 'customer.email'
-    ? !customer.email
-    : !Object.hasOwn(billTo, field.slice('billTo.'.length)));
+  const missing = required.filter(field => {
+    const [section, key] = field.split('.');
+    return !Object.hasOwn(section === 'customer' ? customer : billTo, key!);
+  });
   if (missing.length) {
     throw new PreflightError('Original transaction billing fields unavailable: ' + missing.join(', ') + '.');
   }

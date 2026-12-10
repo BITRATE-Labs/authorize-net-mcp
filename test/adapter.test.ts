@@ -111,7 +111,10 @@ test('linked refund copies populated fields from the exact original without putt
     ok({ transaction: {
       transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction', settleAmount: '3.99',
       payment: { creditCard: { cardNumber: 'XXXX1111' } },
-      billTo: { zip: '00000', phoneNumber: '5550100', lastName: 'Fixture', country: 'US', firstName: 'Synthetic', address: '' },
+      billTo: {
+        zip: '00000', phoneNumber: '5550100', lastName: 'Fixture', country: 'US', firstName: 'Synthetic',
+        address: 'A'.repeat(61), company: 'Example Co', faxNumber: '5550199',
+      },
       customer: { email: 'fixture@example.test', id: 'FIXTURE70', taxId: 'never-forward' },
       shipTo: { firstName: 'Other place' },
     } }),
@@ -122,11 +125,14 @@ test('linked refund copies populated fields from the exact original without putt
   const request = JSON.parse(String(calls[1]!.init.body));
   const transaction = request.createTransactionRequest.transactionRequest;
   assert.deepEqual(Object.keys(transaction), ['transactionType', 'amount', 'payment', 'refTransId', 'customer', 'billTo', 'transactionSettings']);
-  assert.deepEqual(Object.keys(transaction.billTo), ['firstName', 'lastName', 'zip', 'country', 'phoneNumber']);
+  assert.deepEqual(Object.keys(transaction.billTo), ['firstName', 'lastName', 'company', 'zip', 'country', 'phoneNumber', 'faxNumber']);
   assert.deepEqual(request, { createTransactionRequest: { merchantAuthentication: auth, transactionRequest: {
     transactionType: 'refundTransaction', amount: '3.99', payment: { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } },
     refTransId: '70', customer: { id: 'FIXTURE70', email: 'fixture@example.test' },
-    billTo: { firstName: 'Synthetic', lastName: 'Fixture', zip: '00000', country: 'US', phoneNumber: '5550100' },
+    billTo: {
+      firstName: 'Synthetic', lastName: 'Fixture', company: 'Example Co', zip: '00000', country: 'US',
+      phoneNumber: '5550100', faxNumber: '5550199',
+    },
     transactionSettings: { setting: [{ settingName: 'emailCustomer', settingValue: 'false' }] },
   } } });
   assert.deepEqual(result, { transactionResponse: { responseCode: '1', transId: '77' } });
