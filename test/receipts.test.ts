@@ -59,17 +59,20 @@ test("Executor pauses production writes for exact approval and lets sandbox writ
   assert.equal(requirements.status, 200);
   const { value } = await requirements.json();
   const provider = value.accounts.user.merchant.definition;
-  const invalidConnection = await handler(new Request("https://executor.invalid/", {
-    method: "POST", body: JSON.stringify({ operation: "account-check", requirement: "merchant" }),
-  }), hostContext({ app: {}, user: { merchant: {
-    id: "acc_fixture", method: "production", generation: 1,
-    fields: { apiLoginId: "fixture", transactionKey: "fixture-key", refundBillingFields: "billTo.ZIPP" },
-    provider,
-  } } }));
-  assert.ok(invalidConnection.status >= 400);
-  assert.match(await invalidConnection.text(), /refund billing field setting contains an unknown field/);
-  assert.deepEqual(hosts, []);
-
+  for (const [settings, reason] of [
+    [{ webhookDestinationOrigin: "https://example.test/path" }, /canonical HTTPS origin/],
+    [{ refundBillingFields: "billTo.ZIPP" }, /refund billing field setting contains an unknown field/],
+  ] as const) {
+    const invalidConnection = await handler(new Request("https://executor.invalid/", {
+      method: "POST", body: JSON.stringify({ operation: "account-check", requirement: "merchant" }),
+    }), hostContext({ app: {}, user: { merchant: {
+      id: "acc_fixture", method: "production", generation: 1,
+      fields: { apiLoginId: "fixture", transactionKey: "fixture-key", ...settings }, provider,
+    } } }));
+    assert.ok(invalidConnection.status >= 400);
+    assert.match(await invalidConnection.text(), reason);
+    assert.deepEqual(hosts, []);
+  }
   const call = (method: "sandbox" | "production", approval?: { tool: string; input: typeof input }) =>
     handler(new Request("https://executor.invalid/", {
       method: "POST", body: JSON.stringify({ operation: "call", kind: "mutation", tool: "write", input }),
@@ -265,8 +268,6 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     name: string;
     lookup?: (id: string) => Response;
     operation?: "charge_profile" | "paypal_refund";
-    refundBillingFields?: string;
-    errorMessage?: string;
     write?: () => Response;
     expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
     code?: string;
@@ -303,6 +304,10 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     ["Bill To Zip/Postal Code", "billTo.zip"],
     ["Billing postal code", "billTo.zip"],
     ["Country", "billTo.country"],
+    ["Company Name", "billTo.company"],
+    ["Billing Phone Number", "billTo.phoneNumber"],
+    ["Bill To Fax", "billTo.faxNumber"],
+    ["Customer ID", "customer.id"],
     ["Customer Email", "customer.email"],
   ];
   const fixtures: Fixture[] = [
@@ -345,10 +350,6 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "lookup fetch fails", lookup: lostResponse, expected: "not_submitted", code: "provider_unavailable", diagnostics: { stage: "fetch" } },
     { name: "lookup body is unreadable", lookup: unreadable, expected: "not_submitted", code: "invalid_response", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "gateway rejects lookup", lookup: () => Response.json({ messages: gatewayError("E00040") }), expected: "not_submitted", code: "provider_rejected" },
-    { name: "required billing is absent before refund dispatch", refundBillingFields: "billTo.firstName,billTo.zip",
-      lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId } }),
-      expected: "not_submitted", code: "invalid_input",
-      errorMessage: "Original transaction billing fields unavailable: billTo.firstName, billTo.zip." },
     { name: "local validation fails", lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, payment: {} } }), expected: "not_submitted", code: "invalid_input" },
     { name: "gateway rejects refund", write: () => Response.json({ messages: gatewayError("E00029") }), expected: "provider_error", code: "E00029" },
     { name: "gateway rejects credentials after dispatch", write: () => Response.json({ messages: gatewayError("E00007") }), expected: "not_submitted", code: "credentials_rejected",
@@ -409,8 +410,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
     { name: "credential error conflicts with a held refund", write: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
     { name: "malformed decline code", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },
-    { name: "PayPal refund ignores card refund billing settings", operation: "paypal_refund",
-      refundBillingFields: "billTo.firstName", write: approved, expected: "succeeded" },
+    { name: "PayPal refund omits original card billing fields", operation: "paypal_refund",
+      lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, billTo: { firstName: "Synthetic" } } }),
+      write: approved, expected: "succeeded" },
     { name: "PRA approval", write: approved, expected: "succeeded" },
   ];
   let fixture: Fixture;
@@ -444,7 +446,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     method: "POST", body: JSON.stringify({ operation: "requirements" }),
   }), hostContext({ app: {} }));
   const { value } = await requirements.json();
-  const call = async (transactionId: string, amount = "1.25") => {
+  const call = async (transactionId: string, amount = "1.25", refundBillingFields?: string) => {
     const input = fixture.operation === "charge_profile"
       ? { operation: fixture.operation, args: { amount, customerProfileId: transactionId, customerPaymentProfileId: "12345" } }
       : { operation: fixture.operation ?? "refund_transaction", args: { transactionId, amount } };
@@ -452,8 +454,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       method: "POST", body: JSON.stringify({ operation: "call", kind: "mutation", tool: "write", input }),
     }), { ...hostContext({ app: {}, user: { merchant: {
       id: "acc_fixture", method: "production", generation: 1,
-      fields: { apiLoginId: "fixture", transactionKey: "fixture-key",
-        ...(fixture.refundBillingFields ? { refundBillingFields: fixture.refundBillingFields } : {}) },
+      fields: { apiLoginId: "fixture", transactionKey: "fixture-key", ...(refundBillingFields ? { refundBillingFields } : {}) },
       provider: value.accounts.user.merchant.definition,
     } } }, { tool: "write", input }), storage, cache, files: [{ path, content: migration }] });
     const text = await response.text();
@@ -461,6 +462,20 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     assert.doesNotMatch(text, /PRIVATE|cannot be left blank|is required/);
     return JSON.parse(text).value;
   };
+
+  fixture = { name: "required original billing data is unavailable", expected: "not_submitted" };
+  const missing = await call("10000", "1.25", "billTo.zip, customer.id, billTo.company, billTo.firstName");
+  assert.equal(missing.status, "not_submitted");
+  assert.equal(missing.error.code, "invalid_input");
+  assert.equal(missing.error.message, "Original transaction billing fields unavailable: billTo.firstName, billTo.company, billTo.zip, customer.id.");
+  assert.equal(missing.receipt, undefined);
+  assert.deepEqual(requests, ["lookup"]);
+  fixture = { name: "required billing data becomes available", expected: "succeeded", write: approved,
+    lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, billTo: { firstName: "Synthetic", company: "Example Co", zip: "00000" }, customer: { id: "FIXTURE" } } }) };
+  const recovered = await call("10000", "1.25", "billTo.zip, customer.id, billTo.company, billTo.firstName");
+  assert.equal(recovered.receipt.state, "succeeded");
+  assert.equal(recovered.replayed, false);
+  assert.deepEqual(requests, ["lookup", "lookup", "refundTransaction"]);
 
   for (const [index, row] of fixtures.entries()) {
     fixture = row;
@@ -474,7 +489,6 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     if (row.expected === "not_submitted") {
       assert.equal(result.status, row.expected, row.name);
       assert.equal(result.error.code, row.code, row.name);
-      if (row.errorMessage) assert.equal(result.error.message, row.errorMessage, row.name);
       assert.equal(result.receipt, undefined, row.name);
       const initialRequests = row.write ? ["lookup", "refundTransaction"] : ["lookup"];
       assert.deepEqual(requests, initialRequests, row.name);

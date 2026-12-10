@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { canonicalMoney, gateway, unavailable, type Operation, type BuildContext } from '../operation.js';
-import { requiredRefundBilling } from '../refund-billing.js';
+import { originalRefundBilling } from '../refund-billing.js';
 
 const reference = z.string().regex(/^[1-9][0-9]{0,31}$/);
 const amount = z.string().regex(/^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$/)
@@ -128,7 +128,7 @@ const direct: Operation[] = [
         amount: args.amount,
         payment: { creditCard: { cardNumber: lastFour, expirationDate: 'XXXX' } },
         refTransId: args.transactionId,
-        ...requiredRefundBilling(original, ctx.refundBillingFields),
+        ...originalRefundBilling(original, ctx.refundBillingFields),
       });
     }, output: transactionOutput,
   }),

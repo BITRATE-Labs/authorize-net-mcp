@@ -26,7 +26,7 @@ Supply credentials through your client or process environment. `AUTHORIZE_NET_EN
 | `AUTHORIZE_NET_TRANSACTION_KEY` | Your merchant Transaction Key |
 | `AUTHORIZE_NET_ENVIRONMENT` | `sandbox` or `production` |
 | `AUTHORIZE_NET_WEBHOOK_DESTINATION_ORIGIN` | Optional merchant-controlled HTTPS origin for webhook changes |
-| `AUTHORIZE_NET_REFUND_BILLING_FIELDS` | Optional comma-separated original transaction billing field paths required by this merchant for linked card refunds |
+| `AUTHORIZE_NET_REFUND_BILLING_FIELDS` | Optional comma-separated billing field paths the merchant requires on linked card refunds |
 
 - **stdio.** Configure your client to launch `node` with the absolute path to `dist/stdio.js` as its argument.
 - **Streamable HTTP.** Run `node dist/stdio.js --http` and point your client at `http://127.0.0.1:3000/mcp`. Pass a port after `--http` to change it. Local processes can call this endpoint using the merchant credentials supplied to the server.
@@ -60,7 +60,9 @@ executor apps install --package @basicbit.executor.community/authorize-net-mcp -
 
 The `read` tool returns the provider's successful result fields, including billing details and masked payment data when present. A shared filter removes credentials, payment tokens, capture authorization and verification codes, eCheck identity verification fields, unmasked card and bank numbers, unmasked card expiration dates, and credentials or query strings in HTTP URLs. Read results are limited to 1 MiB. Use a smaller page when an operation offers paging. The connector keeps existing pagination and coverage metadata and does not log read results or put them in write receipts. Give access to clients that are authorized to receive merchant and customer data.
 
-For a merchant that requires extra fields on linked card refunds, set **Required refund billing fields** on its Executor connection or use `AUTHORIZE_NET_REFUND_BILLING_FIELDS` in the standalone server. Supported paths are `billTo.firstName`, `billTo.lastName`, `billTo.address`, `billTo.city`, `billTo.state`, `billTo.zip`, `billTo.country`, and `customer.email`. Configure the fields confirmed for that merchant. The refund uses the exact settled original's values. Configure `customer.email` only when the merchant requires it and expects its gateway receipt policy to apply. Authorize.net can send a customer email receipt when an address is included and customer receipts are enabled. If any configured value is missing or unusable, the request stops before dispatch and reports field names only.
+Linked card refunds reuse populated billing and customer fields accepted by Authorize.net from the exact settled original charge. The original reference and masked last four still identify the payment. Absent or unusable optional values are omitted. If the original supplies an email address, the request suppresses customer email receipts unless the merchant explicitly requires `customer.email`, in which case the gateway receipt policy applies.
+
+Merchants can keep using **Required refund billing fields** on their Executor connection or `AUTHORIZE_NET_REFUND_BILLING_FIELDS` in the standalone server. Supported paths are `billTo.firstName`, `billTo.lastName`, `billTo.company`, `billTo.address`, `billTo.city`, `billTo.state`, `billTo.zip`, `billTo.country`, `billTo.phoneNumber`, `billTo.faxNumber`, `customer.id`, and `customer.email`. If a configured field is missing or unusable on the original charge, the connector names the field and stops before submitting the refund.
 
 A Transaction Key can authorize financial operations at Authorize.net. The operation catalog and runtime enforce read and write limits. Keep keys scoped to the intended merchant and environment. [Authorize.net credential setup](https://developer.authorize.net/hello_world/common_setup_questions.html)
 
