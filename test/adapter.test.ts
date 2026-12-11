@@ -135,7 +135,10 @@ test('linked refund copies populated fields from the exact original without putt
     },
     transactionSettings: { setting: [{ settingName: 'emailCustomer', settingValue: 'false' }] },
   } } });
-  assert.deepEqual(result, { transactionResponse: { responseCode: '1', transId: '77' } });
+  assert.deepEqual(result, {
+    transactionResponse: { responseCode: '1', transId: '77' },
+    diagnostics: { httpStatus: 200, gatewayCode: 'I00001' },
+  });
 });
 
 test('linked refund omits malformed optional values and never falls back to shipping details', async () => {

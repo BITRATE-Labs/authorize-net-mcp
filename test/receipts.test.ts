@@ -256,8 +256,11 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     payment: { creditCard: { cardNumber: "XXXX0001" } },
   };
   const approved = () => Response.json({
-    messages: ok, transactionResponse: { responseCode: "1", transId: "90001", authCode: "PRIVATE" },
-  });
+    createTransactionResponse: {
+      messages: { ...ok, message: [{ code: "I00001", text: "PRIVATE" }] },
+      transactionResponse: { responseCode: "1", transId: "90001", authCode: "PRIVATE" },
+    },
+  }, { status: 201 });
   const transactionError = (responseCode: string, transId: string, errorCode: string | number) => () => Response.json({
     messages: gatewayError("E00027"),
     transactionResponse: { responseCode, transId, errors: [{ errorCode, errorText: "PRIVATE" }] },
@@ -274,6 +277,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     transactionId?: string;
     responseCode?: string;
     diagnostics?: Record<string, unknown>;
+    successDiagnostics?: { httpStatus: number; gatewayCode?: string };
     cause?: { code: string; providerCode?: string };
   };
   const missingFieldResponse = (
@@ -414,6 +418,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       lookup: (transId) => Response.json({ messages: ok, transaction: { ...original, transId, billTo: { firstName: "Synthetic" } } }),
       write: approved, expected: "succeeded" },
     { name: "PRA approval", write: approved, expected: "succeeded" },
+    { name: "approved refund without a usable gateway message code", write: () => Response.json({
+      messages: { ...ok, message: [{ code: "PRIVATE" }] }, transactionResponse: { responseCode: "1", transId: "90001" },
+    }), expected: "succeeded", successDiagnostics: { httpStatus: 200 } },
   ];
   let fixture: Fixture;
   const requests: string[] = [];
@@ -517,6 +524,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     assert.deepEqual(result.result?.transactionResponse, row.expected === "succeeded"
       ? { responseCode: "1", transId: "90001" }
       : transactionResponse, row.name);
+    assert.deepEqual(result.result?.diagnostics, row.expected === "succeeded"
+      ? row.successDiagnostics ?? { httpStatus: 201, gatewayCode: "I00001" }
+      : undefined, row.name);
     const replay = await call(transactionId);
     assert.equal(replay.replayed, true, row.name);
     assert.deepEqual(replay.receipt, result.receipt, row.name);

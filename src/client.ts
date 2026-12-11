@@ -286,7 +286,7 @@ export function createClient(config: ClientConfig) {
 
   async function request(
     path: string, init: RequestInit, writes: boolean, requestName?: string, refund = false,
-  ): Promise<unknown> {
+  ): Promise<{ value: unknown; httpStatus: number }> {
     const deadline = AbortSignal.timeout(15_000);
     const signal = config.signal ? AbortSignal.any([config.signal, deadline]) : deadline;
     if (signal.aborted) {
@@ -328,9 +328,9 @@ export function createClient(config: ClientConfig) {
       const error = writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
       throw error.withDiagnostics({ stage: "decode", httpStatus });
     }
-    if (!requestName) return value;
+    if (!requestName) return { value, httpStatus };
     try {
-      return gatewayResult(value, requestName, writes, refund);
+      return { value: gatewayResult(value, requestName, writes, refund), httpStatus };
     } catch (failure) {
       const error = failure instanceof ClientError ? failure
         : writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
@@ -338,18 +338,23 @@ export function createClient(config: ClientConfig) {
     }
   }
 
-  async function requestGateway(name: string, body: Payload, writes: boolean): Promise<Payload> {
+  async function requestGateway(name: string, body: Payload, writes: boolean) {
     if (!/^[A-Za-z][A-Za-z0-9]*Request$/.test(name) || Object.hasOwn(body, "merchantAuthentication")) {
       throw new ClientError("invalid_input", "The operation request is invalid.");
     }
     const refund = writes && name === "createTransactionRequest" &&
       (body.transactionRequest as Payload | undefined)?.transactionType === "refundTransaction";
-    const result = await request("/xml/v1/request.api", {
+    const { value, httpStatus } = await request("/xml/v1/request.api", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: encode({ [name]: { merchantAuthentication: auth, ...body } }),
     }, writes, name, refund);
-    return asObject(result);
+    const payload = asObject(value);
+    const { gatewayCode, transactionResponseCode } = refund ? gatewayEvidence(payload, name) : {};
+    const diagnostics = transactionResponseCode === "1"
+      ? { httpStatus, ...(gatewayCode ? { gatewayCode } : {}) }
+      : undefined;
+    return { payload, diagnostics };
   }
 
   async function requestRest(
@@ -358,7 +363,7 @@ export function createClient(config: ClientConfig) {
     if (!restPath.test(path) || (method === "GET") === writes) {
       throw new ClientError("invalid_input", "The operation route is invalid.");
     }
-    const result = await request(path, {
+    const { value } = await request(path, {
       method,
       headers: {
         Authorization: `Basic ${btoa(`${auth.name}:${auth.transactionKey}`)}`,
@@ -367,8 +372,8 @@ export function createClient(config: ClientConfig) {
       },
       body: body === undefined ? undefined : encode(body),
     }, writes);
-    if (Array.isArray(result)) return { items: result };
-    return asObject(result);
+    if (Array.isArray(value)) return { items: value };
+    return asObject(value);
   }
 
   const context: BuildContext = {
@@ -376,14 +381,14 @@ export function createClient(config: ClientConfig) {
     webhookOrigin: config.webhookOrigin,
     hostedReturnOrigin: config.hostedReturnOrigin,
     readTransaction: async (transId) =>
-      asObject((await requestGateway("getTransactionDetailsRequest", { transId }, false)).transaction),
+      asObject((await requestGateway("getTransactionDetailsRequest", { transId }, false)).payload.transaction),
     readPaypal: async (refTransId) => asObject((await requestGateway("createTransactionRequest", {
       transactionRequest: { transactionType: "getDetailsTransaction", refTransId },
-    }, false)).transactionResponse),
+    }, false)).payload.transactionResponse),
     readSubscription: async (subscriptionId) =>
-      asObject((await requestGateway("ARBGetSubscriptionRequest", { subscriptionId, includeTransactions: true }, false)).subscription),
+      asObject((await requestGateway("ARBGetSubscriptionRequest", { subscriptionId, includeTransactions: true }, false)).payload.subscription),
     readCustomerProfile: async (customerProfileId) =>
-      asObject((await requestGateway("getCustomerProfileRequest", { customerProfileId }, false)).profile),
+      asObject((await requestGateway("getCustomerProfileRequest", { customerProfileId }, false)).payload.profile),
     readWebhook: (id) => requestRest("GET", `/rest/v1/webhooks/${id}`, undefined, false),
   };
 
@@ -412,20 +417,21 @@ export function createClient(config: ClientConfig) {
         if (error instanceof PreflightError) throw new ClientError("invalid_input", error.message);
         throw new ClientError("invalid_input", "The operation failed its preflight checks.");
       }
-      const response = wire.family === "gateway"
+      const { payload, diagnostics } = wire.family === "gateway"
         ? await requestGateway(wire.name, wire.body, writes)
-        : await requestRest(wire.method, wire.path, wire.body, writes);
+        : { payload: await requestRest(wire.method, wire.path, wire.body, writes), diagnostics: undefined };
       try {
-        const projected = operation.project(response, parsed.data);
-        if (new TextEncoder().encode(JSON.stringify(projected)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
+        const projected = operation.project(payload, parsed.data);
+        const result = diagnostics ? { ...projected, diagnostics } : projected;
+        if (new TextEncoder().encode(JSON.stringify(result)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
           if (writes) throw new Error("Result limit exceeded.");
           throw new ClientError("invalid_response", "The provider result exceeds the output size limit. Use a smaller page if paging is available.")
             .withDiagnostics({ stage: "output_size" });
         }
-        return projected;
+        return result;
       } catch (cause) {
         if (cause instanceof ClientError && cause.diagnostics?.stage === "output_size") throw cause;
-        const evidence = wire.family === "gateway" ? gatewayEvidence(response) : {};
+        const evidence = wire.family === "gateway" ? gatewayEvidence(payload) : {};
         const error = writes ? uncertain(true, evidence.transactionId)
           : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
         throw error.withDiagnostics({ stage: "projection", ...evidence });
