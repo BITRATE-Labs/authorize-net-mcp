@@ -66,7 +66,7 @@ export function providerPage(value: unknown): Payload[] {
 // Keep an absent reference (undefined) distinct from conflicting or malformed evidence (null).
 export function refundReference(transaction: Payload): string | undefined | null {
   const refs = [transaction.refTransId, transaction.refTransID]
-    .filter(ref => ref !== undefined && ref !== "" && ref !== "0");
+    .filter(ref => ref != null && ref !== "" && ref !== "0");
   if (!refs.length) return undefined;
   const first = refs[0];
   return typeof first === "string" && refs.every(ref => ref === first) ? first : null;
