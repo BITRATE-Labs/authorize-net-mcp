@@ -36,7 +36,7 @@ Call `read` with the approved amount, original ID and distinct credit ID. These 
 Inspect `result.verification.status`. A successful tool call alone proves nothing about settlement.
 
 - `settled` confirms the matching gateway credit. Report the batch time from `result.transaction.batch.settlementTimeUTC` if present. Customer bank posting remains separate.
-- `pending` means the matching credit is awaiting settlement. Repeat only this read after the next batch.
+- `pending` means the matching credit is awaiting settlement. Check `result.verification.amountField`. Pending credits may use `authAmount` if `settleAmount` is absent. Final settlement always requires `settleAmount`. Repeat only this read after the next batch.
 - `review` lists missing, unexpected or inconsistent fields in `result.verification.fields`. Compare the transaction with the original approval and stop. A held credit still reporting response code 4 needs review even if its status says settled. Verification requires code 1 and a positive original reference. A failed lookup also leaves the refund unverified.
 
 ## If the credit ID is missing

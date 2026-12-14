@@ -119,14 +119,38 @@ test('verify_refund reads only the credit and distinguishes pending from settled
     ok({ transaction: { ...transaction, transactionStatus: 'refundPendingSettlement' } }),
     ok({ transaction: { ...transaction, responseCode: '1', transactionStatus: 'refundSettledSuccessfully', batch } }),
   ]);
-  assert.deepEqual((await client.execute(operation, args)).verification, { status: 'pending' });
+  assert.deepEqual((await client.execute(operation, args)).verification, { status: 'pending', amountField: 'settleAmount' });
   const settled = await client.execute(operation, args);
-  assert.deepEqual(settled.verification, { status: 'settled' });
+  assert.deepEqual(settled.verification, { status: 'settled', amountField: 'settleAmount' });
   assert.partialDeepStrictEqual(settled, { transaction: { batch, extraMetadata: 'retained' } });
   assert.doesNotMatch(JSON.stringify(settled), /never-return/);
   assert.deepEqual(calls.map(call => call.body), Array(2).fill({
     getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '90001' },
   }));
+});
+
+test('verify_refund uses the authorized amount only for pending credits without a settlement amount', async () => {
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  const pending = { transId: '90001', refTransId: '70', transactionType: 'refundTransaction',
+    responseCode: 1, transactionStatus: 'refundPendingSettlement', authAmount: '1.20' };
+  for (const [fields, verification] of [
+    [{}, { status: 'pending', amountField: 'authAmount' }],
+    [{ settleAmount: null }, { status: 'pending', amountField: 'authAmount' }],
+    [{ authAmount: '1.19' }, { status: 'review', fields: ['authAmount'] }],
+    [{ settleAmount: '0.00' }, { status: 'review', fields: ['settleAmount'] }],
+    [{ settleAmount: '1.21' }, { status: 'review', fields: ['settleAmount'] }],
+    [{ transactionStatus: 'refundSettledSuccessfully' }, { status: 'review', fields: ['settleAmount'] }],
+  ] as const) {
+    const { client } = mockClient([ok({ transaction: { ...pending, ...fields } })]);
+    const result = await client.execute(getOperation('verify_refund'), args);
+    assert.deepEqual(result.verification, verification);
+  }
+});
+
+test('verify_refund preserves a filtered provider verification field without trusting its verdict', async () => {
+  const { client } = mockClient([ok({ verification: { status: 'settled', authCode: 'hidden' } })]);
+  const result = await client.execute(getOperation('verify_refund'), { transactionId: '70', creditId: '90001', amount: '1.20' });
+  assert.deepEqual(result.verification, { status: 'review', fields: ['transaction'], providerValue: { status: 'settled' } });
 });
 
 test('verify_refund accepts either original reference spelling and requires unambiguous positive evidence', async () => {
@@ -145,7 +169,7 @@ test('verify_refund accepts either original reference spelling and requires unam
     const { client } = mockClient([ok({ transaction: { ...credit, ...references } })]);
     const result = await client.execute(getOperation('verify_refund'), args);
     assert.deepEqual(result.verification, expected === 'settled'
-      ? { status: 'settled' } : { status: 'review', fields: ['refTransId'] });
+      ? { status: 'settled', amountField: 'settleAmount' } : { status: 'review', fields: ['refTransId'] });
     assert.partialDeepStrictEqual(result.transaction, references);
   }
 });

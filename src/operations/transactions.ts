@@ -92,19 +92,22 @@ function verifyRefund(transaction: unknown, args: z.output<typeof verificationIn
   if (!transaction || typeof transaction !== 'object' || Array.isArray(transaction)) {
     return { status: 'review', fields: ['transaction'] };
   }
+  const reported = transaction as Record<string, unknown>;
+  const amountField = reported.transactionStatus === 'refundPendingSettlement' && reported.settleAmount == null
+    && reported.authAmount != null ? 'authAmount' : 'settleAmount';
   const credit = z.object({
     transId: z.literal(args.creditId),
     refTransId: z.literal(args.transactionId),
     transactionType: z.literal('refundTransaction'),
     responseCode: z.literal([1, '1']),
-    settleAmount: amount.pipe(z.literal(args.amount)),
+    [amountField]: amount.pipe(z.literal(args.amount)),
     transactionStatus: z.enum(['refundPendingSettlement', 'refundSettledSuccessfully']),
-  }).safeParse({ ...transaction, refTransId: refundReference(transaction as Record<string, unknown>) });
+  }).safeParse({ ...reported, refTransId: refundReference(reported) });
   if (!credit.success) {
     const fields = new Set(credit.error.issues.map(issue => issue.path[0] ?? 'transaction'));
     return { status: 'review', fields: [...fields] };
   }
-  return { status: credit.data.transactionStatus === 'refundSettledSuccessfully' ? 'settled' : 'pending' };
+  return { status: credit.data.transactionStatus === 'refundSettledSuccessfully' ? 'settled' : 'pending', amountField };
 }
 
 const profileOperations = [
@@ -160,7 +163,13 @@ const direct: Operation[] = [
     id: 'verify_refund', title: 'Check a refund credit against the original transaction and amount, then report settlement',
     kind: 'read', request: 'getTransactionDetailsRequest', input: verificationInput,
     build: args => ({ transId: args.creditId }),
-    transform: (result, args) => ({ ...result, verification: verifyRefund(result.transaction, args) }),
+    transform: (result, args) => ({
+      ...result,
+      verification: {
+        ...verifyRefund(result.transaction, args),
+        ...(Object.hasOwn(result, 'verification') ? { providerValue: result.verification } : {}),
+      },
+    }),
   }),
   gateway({
     id: 'paypal_get_details', title: 'Get PayPal checkout status', kind: 'read', request,

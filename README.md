@@ -80,7 +80,15 @@ The `read` tool returns the provider's successful result fields, including billi
 {"operation":"verify_refund","args":{"transactionId":"10001","creditId":"90001","amount":"3.25"}}
 ```
 
-Check `result.verification.status`. Both `pending` and `settled` require a matching credit ID, original reference, refund type, transaction response code 1 and amount. Only `refundSettledSuccessfully` yields `settled`. For `pending`, repeat the read after the next batch. For `review`, inspect `result.verification.fields` and the returned transaction. A gateway settlement does not confirm the date of a customer's bank posting.
+Check `result.verification.status`. A match requires the credit ID, original reference, refund type, transaction response code 1 and exact amount. `amountField` identifies the amount compared.
+
+| Status | Meaning and next step |
+| --- | --- |
+| `pending` | The credit is awaiting settlement. If `settleAmount` is absent, the check uses `authAmount` for this state only. Repeat the read after the next batch. |
+| `settled` | The credit reports `refundSettledSuccessfully` with a matching `settleAmount`. Bank posting can happen later. |
+| `review` | Inspect `result.verification.fields` and the returned transaction. An explicit zero or conflicting settlement amount needs review, as does a held response code 4. |
+
+If the provider also supplies a top-level `verification` field, its filtered value is available under `result.verification.providerValue`.
 
 ### Original billing details
 

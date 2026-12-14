@@ -18,7 +18,7 @@ Catalog availability denotes a mounted adapter. It is independent of a given mer
 
 Local checks cover HTTP request envelopes, Basic auth, output projection, pagination, environment binding, business errors, and SQL receipts with fixtures. Standard MCP clients exercise tool discovery, reads and writes against a mock gateway over stdio and Streamable HTTP.
 
-Sandbox verification covered a card charge, a linked refund and exact readback through refund settlement. The original charge alone did not show the credit. The new successful write diagnostics have mocked coverage. Production refund execution and PayPal refunds remain unverified for this release.
+Sandbox verification covered a card charge and a linked refund, including exact readback while pending and after settlement. The pending read recorded the amount without distinguishing the settlement field from the authorization field. The original charge alone did not show the credit. The new refund write diagnostics have mocked coverage. Production refund execution and PayPal refunds remain unverified for this release.
 
 Other checks covered merchant authentication, settlement and ARB reads, Webhooks REST, and sandbox customer profile creation, readback and deletion. Hosted forms and independent workspace isolation still need live verification. Keep merchant keys and transaction evidence out of the public repository.
 
