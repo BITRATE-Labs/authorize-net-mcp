@@ -39,7 +39,14 @@ export const merchant = defineProvider({
   },
 });
 
-const requirements = { user: { accounts: { merchant } } };
+const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+  + '<rect width="48" height="48" rx="11" fill="#123554"/>'
+  + '<path fill="none" stroke="#74ebd6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M11 16h25l-6-6M37 32H12l6 6"/>'
+  + '</svg>';
+const requirements = {
+  user: { accounts: { merchant } },
+  icons: [{ src: `data:image/svg+xml;base64,${btoa(icon)}`, mimeType: 'image/svg+xml' }],
+};
 
 function merchantReader(ctx: QueryContext<typeof requirements>) {
   const account = ctx.user.accounts.merchant;
@@ -82,7 +89,7 @@ export default defineApp(requirements, async (evaluation) => {
       input: record(json()), output: json(),
     }, async (_ctx, input) => z.json().parse(describeOperation(parseDescribeInput(input).operation))),
     read: query({
-      description: 'Run a known read with the caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. Rejects writes and unknown fields.',
+      description: 'Run a known read with the caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. Use verify_refund to check a credit against its original and amount.',
       input: record(json()), output: json(),
     }, async (ctx, input) => {
       const { operation, args } = parseDispatchInput(input, 'read');
@@ -102,7 +109,7 @@ export default defineApp(requirements, async (evaluation) => {
       return z.json().parse({ environment, ...schedules });
     }),
     write: mutation({
-      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'} Diagnostics are returned on the first response only.`,
+      description: `Run a ${environment} write once per normalized request and caller-owned connection. Input: {operation: string, args: object}. Describe the operation first. ${environment === 'production' ? 'Requires human approval.' : 'Uses harness permissions.'} Save the first response with its credit ID and diagnostics. Use read with verify_refund to check settlement.`,
       input: record(json()), output: json(),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       approval: ({ toolInput }) => {

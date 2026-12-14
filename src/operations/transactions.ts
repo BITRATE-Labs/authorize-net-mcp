@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalMoney, gateway, unavailable, type Operation, type BuildContext } from '../operation.js';
+import { canonicalMoney, gateway, PreflightError, unavailable, type Operation, type BuildContext } from '../operation.js';
 import { originalRefundBilling } from '../refund-billing.js';
 
 const reference = z.string().regex(/^[1-9][0-9]{0,31}$/);
@@ -8,6 +8,8 @@ const amount = z.string().regex(/^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$/)
   .transform(canonicalMoney);
 const transactionInput = z.strictObject({ transactionId: reference });
 const amountInput = z.strictObject({ transactionId: reference, amount });
+const verificationInput = amountInput.extend({ creditId: reference })
+  .refine(args => args.creditId !== args.transactionId, 'Use the separate refund credit ID');
 const profileInput = z.strictObject({
   amount,
   customerProfileId: reference,
@@ -32,8 +34,11 @@ const tx = (transactionType: string, fields: Record<string, unknown>) => ({
 
 async function requireState(ctx: BuildContext, transactionId: string, statuses: readonly string[]) {
   const original = await ctx.readTransaction(transactionId);
-  if (String(original.transId) !== transactionId || !statuses.includes(String(original.transactionStatus))) {
-    throw new Error('Transaction identity or eligibility changed; inspect the exact transaction again.');
+  if (original.transId !== transactionId) {
+    throw new PreflightError('The transaction identity does not match the requested ID.');
+  }
+  if (typeof original.transactionStatus !== 'string' || !statuses.includes(original.transactionStatus)) {
+    throw new PreflightError('The transaction status does not allow this operation. Check the original transaction.');
   }
   return original;
 }
@@ -43,7 +48,7 @@ function cardNumber(original: Record<string, unknown>): string {
   const payment = original.payment as { creditCard?: { cardNumber?: unknown } } | undefined;
   const masked = payment?.creditCard?.cardNumber;
   if (typeof masked !== 'string' || !/^[Xx*]+[0-9]{4}$/.test(masked)) {
-    throw new Error('Trusted masked card evidence is unavailable; use the instrument-specific workflow.');
+    throw new PreflightError('The original transaction lacks a usable masked card number.');
   }
   return masked.slice(-4);
 }
@@ -51,7 +56,7 @@ function cardNumber(original: Record<string, unknown>): string {
 async function requirePaypal(ctx: BuildContext, transactionId: string, payerId?: string) {
   const details = await ctx.readPaypal(transactionId);
   if (details.transId !== transactionId || String(details.accountType).toLowerCase() !== 'paypal' || String(details.responseCode) !== '1') {
-    throw new Error('Trusted PayPal transaction identity is unavailable.');
+    throw new PreflightError('Trusted PayPal transaction identity is unavailable.');
   }
   if (payerId !== undefined) {
     // The XSD uses PayerID; official JSON examples also use payerID.
@@ -64,9 +69,9 @@ async function requirePaypal(ctx: BuildContext, transactionId: string, payerId?:
 
 function cents(value: unknown): bigint {
   // Reporting JSON represents amounts as numbers; reject anything beyond exact decimal cents.
-  const text = String(value);
+  const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
   if (!/^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$/.test(text)) {
-    throw new Error('Exact original amount evidence is unavailable.');
+    throw new PreflightError('Exact original amount evidence is unavailable.');
   }
   const [whole, fraction = ''] = text.split('.');
   return BigInt(whole!) * 100n + BigInt(fraction.padEnd(2, '0'));
@@ -75,12 +80,28 @@ function cents(value: unknown): bigint {
 async function settled(ctx: BuildContext, transactionId: string, requestedAmount: string) {
   const original = await requireState(ctx, transactionId, ['settledSuccessfully']);
   if (original.transactionType !== 'authCaptureTransaction' && original.transactionType !== 'priorAuthCaptureTransaction' && original.transactionType !== 'captureOnlyTransaction') {
-    throw new Error('Only original settled payments can be refunded.');
+    throw new PreflightError('Only original settled payments can be refunded.');
   }
   if (cents(requestedAmount) > cents(original.settleAmount)) {
-    throw new Error('Refund exceeds the original settled amount.');
+    throw new PreflightError('Refund exceeds the original settled amount.');
   }
   return original;
+}
+
+function verifyRefund(transaction: unknown, args: z.output<typeof verificationInput>) {
+  const credit = z.object({
+    transId: z.literal(args.creditId),
+    refTransId: z.literal(args.transactionId),
+    transactionType: z.literal('refundTransaction'),
+    responseCode: z.literal([1, '1']),
+    settleAmount: amount.pipe(z.literal(args.amount)),
+    transactionStatus: z.enum(['refundPendingSettlement', 'refundSettledSuccessfully']),
+  }).safeParse(transaction);
+  if (!credit.success) {
+    const fields = new Set(credit.error.issues.map(issue => issue.path[0] ?? 'transaction'));
+    return { status: 'review', fields: [...fields] };
+  }
+  return { status: credit.data.transactionStatus === 'refundSettledSuccessfully' ? 'settled' : 'pending' };
 }
 
 const profileOperations = [
@@ -131,6 +152,12 @@ const direct: Operation[] = [
         ...originalRefundBilling(original, ctx.refundBillingFields),
       });
     }, output: transactionOutput,
+  }),
+  gateway({
+    id: 'verify_refund', title: 'Check a refund credit against the original transaction and amount, then report settlement',
+    kind: 'read', request: 'getTransactionDetailsRequest', input: verificationInput,
+    build: args => ({ transId: args.creditId }),
+    transform: (result, args) => ({ ...result, verification: verifyRefund(result.transaction, args) }),
   }),
   gateway({
     id: 'paypal_get_details', title: 'Get PayPal checkout status', kind: 'read', request,

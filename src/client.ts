@@ -141,7 +141,7 @@ function normalizeNumericCode(code: unknown): unknown {
   return typeof code === "number" ? String(code) : code;
 }
 
-function refundResult(result: Payload, approvedEnvelope: boolean, gatewayCode?: string): Payload {
+function refundResult(result: Payload, originalId: string, approvedEnvelope: boolean, gatewayCode?: string): Payload {
   const response = asObject(result.transactionResponse);
   const responseCode = normalizeNumericCode(response.responseCode);
   const transId = typeof response.transId === "string" && /^[1-9]\d{0,31}$/.test(response.transId)
@@ -159,8 +159,12 @@ function refundResult(result: Payload, approvedEnvelope: boolean, gatewayCode?: 
   if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
     throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
   }
-  if (approvedEnvelope && transId && (responseCode === "1" || responseCode === "4")) return result;
-  throw uncertain(true, transId);
+  // The credit has its own ID. Some gateways omit the original reference on the write response.
+  const creditId = transId !== originalId ? transId : undefined;
+  const conflictingReference = [response.refTransID, response.refTransId]
+    .some(ref => ref !== undefined && ref !== "" && ref !== originalId);
+  if (approvedEnvelope && creditId && !conflictingReference && (responseCode === "1" || responseCode === "4")) return result;
+  throw uncertain(true, creditId);
 }
 
 function gatewayPayload(body: unknown, requestName?: string): Payload {
@@ -170,11 +174,11 @@ function gatewayPayload(body: unknown, requestName?: string): Payload {
     ? recordOrEmpty(envelope[wrapper]) : envelope;
 }
 
-function gatewayResult(body: unknown, requestName: string, writes: boolean, refund: boolean): Payload {
+function gatewayResult(body: unknown, requestName: string, writes: boolean, refundOriginalId?: string): Payload {
   const result = gatewayPayload(body, requestName);
   const messages = asObject(result.messages);
   if (messages.resultCode === "Ok") {
-    if (refund) return refundResult(result, true);
+    if (refundOriginalId) return refundResult(result, refundOriginalId, true);
     if (writes && requestName === "createTransactionRequest" && !transactionWithOutcome(result)) {
       throw new Error("The transaction response lacks a confirmed outcome.");
     }
@@ -186,13 +190,13 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
   const providerCode = messages.message
     .map((entry: unknown) => asObject(entry).code)
     .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code));
-  if (refund && result.transactionResponse !== undefined) {
-    return refundResult(result, false, providerCode);
+  if (refundOriginalId && result.transactionResponse !== undefined) {
+    return refundResult(result, refundOriginalId, false, providerCode);
   }
   if (providerCode && authFailureCodes.has(providerCode)) {
     throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.", providerCode);
   }
-  if (!refund && transactionWithOutcome(result)) return result;
+  if (!refundOriginalId && transactionWithOutcome(result)) return result;
   if (!providerCode) throw new Error("Missing gateway error code.");
   if (writes && processingErrorCodes.has(providerCode)) throw uncertain(true);
   throw new ClientError("provider_rejected", "Authorize.net rejected this request.", providerCode);
@@ -285,7 +289,7 @@ export function createClient(config: ClientConfig) {
   const auth = { name: config.apiLoginId, transactionKey: config.transactionKey };
 
   async function request(
-    path: string, init: RequestInit, writes: boolean, requestName?: string, refund = false,
+    path: string, init: RequestInit, writes: boolean, requestName?: string, refundOriginalId?: string,
   ): Promise<{ value: unknown; httpStatus: number }> {
     const deadline = AbortSignal.timeout(15_000);
     const signal = config.signal ? AbortSignal.any([config.signal, deadline]) : deadline;
@@ -330,7 +334,7 @@ export function createClient(config: ClientConfig) {
     }
     if (!requestName) return { value, httpStatus };
     try {
-      return { value: gatewayResult(value, requestName, writes, refund), httpStatus };
+      return { value: gatewayResult(value, requestName, writes, refundOriginalId), httpStatus };
     } catch (failure) {
       const error = failure instanceof ClientError ? failure
         : writes ? uncertain(true) : new ClientError("invalid_response", "Authorize.net returned an unexpected response.");
@@ -342,15 +346,21 @@ export function createClient(config: ClientConfig) {
     if (!/^[A-Za-z][A-Za-z0-9]*Request$/.test(name) || Object.hasOwn(body, "merchantAuthentication")) {
       throw new ClientError("invalid_input", "The operation request is invalid.");
     }
-    const refund = writes && name === "createTransactionRequest" &&
-      (body.transactionRequest as Payload | undefined)?.transactionType === "refundTransaction";
+    const transaction = recordOrEmpty(body.transactionRequest);
+    let refundOriginalId: string | undefined;
+    if (writes && name === "createTransactionRequest" && transaction.transactionType === "refundTransaction") {
+      if (typeof transaction.refTransId !== "string" || !transaction.refTransId) {
+        throw new ClientError("invalid_input", "A linked refund needs the original transaction ID.");
+      }
+      refundOriginalId = transaction.refTransId;
+    }
     const { value, httpStatus } = await request("/xml/v1/request.api", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: encode({ [name]: { merchantAuthentication: auth, ...body } }),
-    }, writes, name, refund);
+    }, writes, name, refundOriginalId);
     const payload = asObject(value);
-    const { gatewayCode, transactionResponseCode } = refund ? gatewayEvidence(payload, name) : {};
+    const { gatewayCode, transactionResponseCode } = refundOriginalId ? gatewayEvidence(payload, name) : {};
     const diagnostics = transactionResponseCode === "1"
       ? { httpStatus, ...(gatewayCode ? { gatewayCode } : {}) }
       : undefined;

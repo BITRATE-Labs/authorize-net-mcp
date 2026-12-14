@@ -411,6 +411,10 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown", diagnostics: { stage: "decode", httpStatus: 200 } },
     { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001", responseCode: "4" },
     { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
+    { name: "approval references another original", write: () => Response.json({
+      messages: ok, transactionResponse: { responseCode: "1", transId: "90001", refTransID: "67890" },
+    }), expected: "completion_unknown", transactionId: "90001",
+      diagnostics: { stage: "gateway", httpStatus: 200, transactionResponseCode: "1", transactionId: "90001" } },
     { name: "gateway error conflicts with refund approval", write: () => Response.json({ messages: gatewayError("E00029"), transactionResponse: { responseCode: "1", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
     { name: "credential error conflicts with a held refund", write: () => Response.json({ messages: gatewayError("E00007"), transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001" },
     { name: "malformed decline code", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: ["2"], transId: "0" } }), expected: "completion_unknown" },

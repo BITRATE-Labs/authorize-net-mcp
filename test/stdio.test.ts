@@ -94,11 +94,17 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     assert.deepEqual(approvedRefund.structuredContent, {
       environment: 'production', operation: 'refund_transaction',
       result: {
-        transactionResponse: { responseCode: '1', transId: '90001' },
+        transactionResponse: { responseCode: '1', transId: '90001', refTransID: '10001' },
         diagnostics: { httpStatus: 201, gatewayCode: 'I00001' },
       },
     });
     assert.doesNotMatch(JSON.stringify(approvedRefund), /hidden refund/);
+    const verified = await client.callTool({ name: 'read', arguments: {
+      operation: 'verify_refund', args: { transactionId: '10001', amount: '3.25', creditId: '90001' },
+    } });
+    assert.partialDeepStrictEqual(verified.structuredContent, {
+      environment: 'production', operation: 'verify_refund', result: { verification: { status: 'settled' } },
+    });
   } catch (error) {
     if (diagnostics) context.diagnostic(diagnostics);
     throw error;
@@ -138,6 +144,12 @@ test('Streamable HTTP exposes sandbox reads and writes over loopback', { timeout
       operation: 'get_transaction', args: { transId: '12' },
     } });
     assert.partialDeepStrictEqual(read.structuredContent, { environment: 'sandbox' });
+    const mismatch = await client.callTool({ name: 'read', arguments: {
+      operation: 'verify_refund', args: { transactionId: '10001', amount: '2.00', creditId: '90001' },
+    } });
+    assert.partialDeepStrictEqual(mismatch.structuredContent, {
+      result: { verification: { status: 'review', fields: ['settleAmount'] } },
+    });
     const write = await client.callTool({ name: 'write', arguments: deletion });
     assert.equal(write.isError ?? false, false, JSON.stringify(write.structuredContent));
     assert.partialDeepStrictEqual(write.structuredContent, { environment: 'sandbox', operation: deletion.operation });
