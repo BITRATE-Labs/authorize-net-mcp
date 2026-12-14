@@ -73,7 +73,7 @@ The `read` tool returns the provider's successful result fields, including billi
 
 1. Check the merchant and environment. Call `read` with `get_transaction` for the original payment. Confirm settlement and the amount still refundable using prior credits and merchant records. The original charge alone cannot establish the remaining balance.
 2. With approval for that payment and amount, call `write` once with `refund_transaction` (card) or `paypal_refund`. Use the original `transactionId` and a decimal string for `amount`.
-3. Save the first response privately. For an approval, keep the new credit ID in `result.transactionResponse.transId`, the response code, `result.diagnostics.httpStatus` and, when available, `result.diagnostics.gatewayCode`.
+3. Save the first response privately. For approved and held credits, keep the new credit ID in `result.transactionResponse.transId`, the response code, `result.diagnostics.httpStatus` and, when available, `result.diagnostics.gatewayCode`.
 4. Pass the credit ID and the original approved values to `read`. Each verification makes one [transaction details request](https://developer.authorize.net/api/reference/index.html#transaction-reporting-get-transaction-details).
 
 ```json
@@ -113,7 +113,7 @@ Executor records a fingerprint before dispatch. Equivalent normalized input on t
 | `succeeded` | The gateway approved a credit. Verify its settlement with `read`. |
 | `not_submitted` | Check `error.phase`. Preflight stopped before submission, or the gateway rejected authentication during the write. Correct the cause and revalidate. |
 | `provider_error` | The gateway rejected the refund. For reason 33, check `error.diagnostics.missingField` when available. Identical requests retain this outcome even if the underlying issue clears. |
-| `in_flight` or `completion_unknown` | Stop submissions and check the credit. A held refund (response code 4) can settle later. |
+| `in_flight` or `completion_unknown` | Stop submissions and check the credit. A held refund (response code 4) can settle later. If reporting still shows code 4, verification returns `review` even if the status says settled. |
 
 If a write timed out or returned no credit ID, follow the [read-only recovery steps](skills/linked-refunds/SKILL.md#if-the-credit-id-is-missing). Treat IDs from non-2xx error bodies under `error.diagnostics.unverifiedGateway` as unverified. Never use another write to check status.
 

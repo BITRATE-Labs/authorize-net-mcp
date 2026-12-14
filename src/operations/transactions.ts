@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalMoney, gateway, PreflightError, unavailable, type Operation, type BuildContext } from '../operation.js';
+import { canonicalMoney, gateway, PreflightError, refundReference, unavailable, type Operation, type BuildContext } from '../operation.js';
 import { originalRefundBilling } from '../refund-billing.js';
 
 const reference = z.string().regex(/^[1-9][0-9]{0,31}$/);
@@ -89,6 +89,9 @@ async function settled(ctx: BuildContext, transactionId: string, requestedAmount
 }
 
 function verifyRefund(transaction: unknown, args: z.output<typeof verificationInput>) {
+  if (!transaction || typeof transaction !== 'object' || Array.isArray(transaction)) {
+    return { status: 'review', fields: ['transaction'] };
+  }
   const credit = z.object({
     transId: z.literal(args.creditId),
     refTransId: z.literal(args.transactionId),
@@ -96,7 +99,7 @@ function verifyRefund(transaction: unknown, args: z.output<typeof verificationIn
     responseCode: z.literal([1, '1']),
     settleAmount: amount.pipe(z.literal(args.amount)),
     transactionStatus: z.enum(['refundPendingSettlement', 'refundSettledSuccessfully']),
-  }).safeParse(transaction);
+  }).safeParse({ ...transaction, refTransId: refundReference(transaction as Record<string, unknown>) });
   if (!credit.success) {
     const fields = new Set(credit.error.issues.map(issue => issue.path[0] ?? 'transaction'));
     return { status: 'review', fields: [...fields] };

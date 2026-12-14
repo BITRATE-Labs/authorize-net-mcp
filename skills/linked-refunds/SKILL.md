@@ -37,7 +37,7 @@ Inspect `result.verification.status`. A successful tool call alone proves nothin
 
 - `settled` confirms the matching gateway credit. Report the batch time from `result.transaction.batch.settlementTimeUTC` if present. Customer bank posting remains separate.
 - `pending` means the matching credit is awaiting settlement. Repeat only this read after the next batch.
-- `review` lists missing, unexpected or inconsistent fields in `result.verification.fields`. Compare the transaction with the original approval and stop. A failed lookup also leaves the refund unverified.
+- `review` lists missing, unexpected or inconsistent fields in `result.verification.fields`. Compare the transaction with the original approval and stop. A held credit still reporting response code 4 needs review even if its status says settled. Verification requires code 1 and a positive original reference. A failed lookup also leaves the refund unverified.
 
 ## If the credit ID is missing
 

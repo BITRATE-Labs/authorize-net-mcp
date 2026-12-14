@@ -129,6 +129,27 @@ test('verify_refund reads only the credit and distinguishes pending from settled
   }));
 });
 
+test('verify_refund accepts either original reference spelling and requires unambiguous positive evidence', async () => {
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  const credit = { transId: '90001', transactionType: 'refundTransaction', responseCode: 1,
+    settleAmount: '1.20', transactionStatus: 'refundSettledSuccessfully' };
+  for (const [references, expected] of [
+    [{ refTransID: '70' }, 'settled'],
+    [{ refTransId: '70', refTransID: '70' }, 'settled'],
+    [{ refTransId: '0', refTransID: '70' }, 'settled'],
+    [{ refTransId: '70', refTransID: '72' }, 'review'],
+    [{ refTransId: '72', refTransID: '70' }, 'review'],
+    [{ refTransID: '0' }, 'review'],
+    [{ refTransId: '70', refTransID: ['70'] }, 'review'],
+  ] as const) {
+    const { client } = mockClient([ok({ transaction: { ...credit, ...references } })]);
+    const result = await client.execute(getOperation('verify_refund'), args);
+    assert.deepEqual(result.verification, expected === 'settled'
+      ? { status: 'settled' } : { status: 'review', fields: ['refTransId'] });
+    assert.partialDeepStrictEqual(result.transaction, references);
+  }
+});
+
 test('verify_refund flags incomplete, contradictory or unrelated credits for review', async () => {
   const transaction = {
     transId: '90001', refTransId: '70', transactionType: 'refundTransaction',
@@ -211,12 +232,26 @@ test('linked refund copies populated fields from the exact original without putt
   });
 });
 
+test('a zero original reference in a write response cannot replace the distinct credit ID', async () => {
+  const original = ok({ transaction: {
+    transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction',
+    settleAmount: '3.99', payment: { creditCard: { cardNumber: 'XXXX1111' } },
+  } });
+  const args = { transactionId: '70', amount: '3.99' };
+  const response = (transId: string) => ok({ transactionResponse: { responseCode: '1', transId, refTransID: '0' } });
+  const { client } = mockClient([original, response('77'), original, response('0')], { allowWrites: true });
+  const result = await client.execute(getOperation('refund_transaction'), args);
+  assert.deepEqual(result.transactionResponse, { responseCode: '1', transId: '77', refTransID: '0' });
+  await assert.rejects(client.execute(getOperation('refund_transaction'), args), errorCode('completion_unknown'));
+});
+
 test('an apparent approval needs a distinct credit ID and must not contradict the requested original', async () => {
   const original = ok({ transaction: {
     transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction',
     settleAmount: '3.99', payment: { creditCard: { cardNumber: 'XXXX1111' } },
   } });
-  for (const response of [{ transId: '70' }, { transId: '77', refTransID: '71' }, { transId: '77', refTransId: '71' }]) {
+  for (const response of [{ transId: '70' }, { transId: '77', refTransID: '71' }, { transId: '77', refTransId: '71' },
+    { transId: '77', refTransId: '70', refTransID: '71' }]) {
     const { client, calls } = mockClient([
       original, ok({ transactionResponse: { responseCode: '1', ...response } }),
     ], { allowWrites: true });

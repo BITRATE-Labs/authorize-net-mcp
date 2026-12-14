@@ -58,6 +58,9 @@ test("Executor pauses production writes for exact approval and lets sandbox writ
   }), hostContext({ app: {} }));
   assert.equal(requirements.status, 200);
   const { value } = await requirements.json();
+  assert.equal(value.icons.length, 1);
+  assert.equal(value.icons[0].mimeType, "image/svg+xml");
+  assert.match(value.icons[0].src, /^data:image\/svg\+xml;base64,/);
   const provider = value.accounts.user.merchant.definition;
   for (const [settings, reason] of [
     [{ webhookDestinationOrigin: "https://example.test/path" }, /canonical HTTPS origin/],
@@ -277,7 +280,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     transactionId?: string;
     responseCode?: string;
     diagnostics?: Record<string, unknown>;
-    successDiagnostics?: { httpStatus: number; gatewayCode?: string };
+    resultDiagnostics?: { httpStatus: number; gatewayCode?: string };
     cause?: { code: string; providerCode?: string };
   };
   const missingFieldResponse = (
@@ -409,7 +412,8 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "inconclusive processing error still returns its ID", write: transactionError("3", "90001", "57"), expected: "completion_unknown", transactionId: "90001" },
     { name: "refund fetch fails", write: lostResponse, expected: "completion_unknown", diagnostics: { stage: "fetch" } },
     { name: "refund body is unreadable", write: unreadable, expected: "completion_unknown", diagnostics: { stage: "decode", httpStatus: 200 } },
-    { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }), expected: "completion_unknown", transactionId: "90001", responseCode: "4" },
+    { name: "held refund retains its status and claim", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "4", transId: "90001" } }),
+      expected: "completion_unknown", transactionId: "90001", responseCode: "4", resultDiagnostics: { httpStatus: 200 } },
     { name: "approval lacks a credit ID", write: () => Response.json({ messages: ok, transactionResponse: { responseCode: "1", transId: "0" } }), expected: "completion_unknown" },
     { name: "approval references another original", write: () => Response.json({
       messages: ok, transactionResponse: { responseCode: "1", transId: "90001", refTransID: "67890" },
@@ -424,7 +428,7 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     { name: "PRA approval", write: approved, expected: "succeeded" },
     { name: "approved refund without a usable gateway message code", write: () => Response.json({
       messages: { ...ok, message: [{ code: "PRIVATE" }] }, transactionResponse: { responseCode: "1", transId: "90001" },
-    }), expected: "succeeded", successDiagnostics: { httpStatus: 200 } },
+    }), expected: "succeeded", resultDiagnostics: { httpStatus: 200 } },
   ];
   let fixture: Fixture;
   const requests: string[] = [];
@@ -528,9 +532,8 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     assert.deepEqual(result.result?.transactionResponse, row.expected === "succeeded"
       ? { responseCode: "1", transId: "90001" }
       : transactionResponse, row.name);
-    assert.deepEqual(result.result?.diagnostics, row.expected === "succeeded"
-      ? row.successDiagnostics ?? { httpStatus: 201, gatewayCode: "I00001" }
-      : undefined, row.name);
+    const diagnostics = row.resultDiagnostics ?? (row.expected === "succeeded" ? { httpStatus: 201, gatewayCode: "I00001" } : undefined);
+    assert.deepEqual(result.result?.diagnostics, diagnostics, row.name);
     const replay = await call(transactionId);
     assert.equal(replay.replayed, true, row.name);
     assert.deepEqual(replay.receipt, result.receipt, row.name);

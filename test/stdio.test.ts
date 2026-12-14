@@ -75,7 +75,8 @@ test('standard MCP stdio client discovers and calls production reads and writes'
     } });
     assert.equal(heldRefund.isError ?? false, false);
     assert.partialDeepStrictEqual(heldRefund.structuredContent, {
-      result: { transactionResponse: { responseCode: '4', transId: '90001' } },
+      result: { transactionResponse: { responseCode: '4', transId: '90001' },
+        diagnostics: { httpStatus: 200, gatewayCode: 'I00001' } },
     });
     assert.doesNotMatch(JSON.stringify(heldRefund), /hidden refund authorization/);
     const gatewayFailure = await client.callTool({ name: 'write', arguments: {

@@ -62,6 +62,16 @@ export function providerPage(value: unknown): Payload[] {
   return value.map(asObject);
 }
 
+// A write can omit the reference. Verification needs a positive match.
+// Keep an absent reference (undefined) distinct from conflicting or malformed evidence (null).
+export function refundReference(transaction: Payload): string | undefined | null {
+  const refs = [transaction.refTransId, transaction.refTransID]
+    .filter(ref => ref !== undefined && ref !== "" && ref !== "0");
+  if (!refs.length) return undefined;
+  const first = refs[0];
+  return typeof first === "string" && refs.every(ref => ref === first) ? first : null;
+}
+
 export function canonicalMoney(value: string): string {
   const [whole, fraction = ""] = value.split(".");
   return `${whole}.${fraction.replace(/0+$/, "").padEnd(2, "0")}`;

@@ -1,4 +1,4 @@
-import { asObject, PreflightError, type BuildContext, type Operation } from "./operation.js";
+import { asObject, PreflightError, refundReference, type BuildContext, type Operation } from "./operation.js";
 import type { RefundBillingField } from "./refund-billing.js";
 
 type Payload = Record<string, unknown>;
@@ -161,9 +161,9 @@ function refundResult(result: Payload, originalId: string, approvedEnvelope: boo
   }
   // The credit has its own ID. Some gateways omit the original reference on the write response.
   const creditId = transId !== originalId ? transId : undefined;
-  const conflictingReference = [response.refTransID, response.refTransId]
-    .some(ref => ref !== undefined && ref !== "" && ref !== originalId);
-  if (approvedEnvelope && creditId && !conflictingReference && (responseCode === "1" || responseCode === "4")) return result;
+  const reference = refundReference(response);
+  const consistent = reference === undefined || reference === originalId;
+  if (approvedEnvelope && creditId && consistent && (responseCode === "1" || responseCode === "4")) return result;
   throw uncertain(true, creditId);
 }
 
@@ -360,11 +360,10 @@ export function createClient(config: ClientConfig) {
       body: encode({ [name]: { merchantAuthentication: auth, ...body } }),
     }, writes, name, refundOriginalId);
     const payload = asObject(value);
-    const { gatewayCode, transactionResponseCode } = refundOriginalId ? gatewayEvidence(payload, name) : {};
-    const diagnostics = transactionResponseCode === "1"
-      ? { httpStatus, ...(gatewayCode ? { gatewayCode } : {}) }
-      : undefined;
-    return { payload, diagnostics };
+    if (!refundOriginalId) return { payload };
+    // Only approved and held credits reach here. A hold remains uncertain in the receipt.
+    const { gatewayCode } = gatewayEvidence(payload, name);
+    return { payload, diagnostics: { httpStatus, ...(gatewayCode ? { gatewayCode } : {}) } };
   }
 
   async function requestRest(
