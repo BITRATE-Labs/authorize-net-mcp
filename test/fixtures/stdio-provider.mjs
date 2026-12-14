@@ -17,6 +17,10 @@ globalThis.fetch = async (url, options) => {
     return Response.json({ messages: ok, profile: { customerProfileId: args.customerProfileId } });
   }
   if (name === 'getTransactionDetailsRequest') {
+    if (args.transId === '90001') return Response.json({ messages: ok, transaction: {
+      transId: '90001', refTransId: '10001', transactionType: 'refundTransaction',
+      responseCode: 1, transactionStatus: 'refundSettledSuccessfully', settleAmount: '3.25',
+    } });
     return Response.json({ messages: ok, transaction: {
       transId: args.transId, transactionStatus: 'settledSuccessfully', settleAmount: '5.99',
       billTo: { email: 'hidden@example.invalid', ...(args.transId === '10001' ? { firstName: 'Synthetic' } : {}) },
@@ -32,9 +36,12 @@ globalThis.fetch = async (url, options) => {
     if (args.transactionRequest.amount === '2.25') return Response.json({
       messages: { resultCode: 'Error', message: [{ code: 'E00029', text: 'hidden failure body' }] },
     }, { status: 400 });
-    return Response.json({ messages: ok, transactionResponse: {
-      responseCode: '4', transId: '90001', authCode: 'hidden refund authorization',
-    } });
+    const approved = args.transactionRequest.amount === '3.25';
+    return Response.json({ messages: {
+      ...ok, message: [{ code: 'I00001', text: 'hidden refund message' }],
+    }, transactionResponse: {
+      responseCode: approved ? '1' : '4', transId: '90001', refTransID: '10001', authCode: 'hidden refund authorization',
+    } }, { status: approved ? 201 : 200 });
   }
   assert.equal(name, 'ARBGetSubscriptionRequest');
   if (args.subscriptionId === '2') return Response.json({

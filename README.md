@@ -1,6 +1,13 @@
-# Authorize.net MCP
+# Authorize.Net MCP
 
-Work with Authorize.net transactions, settlement batches, recurring agreements, customer profiles, and webhooks from an MCP client. Use your own merchant API Login ID and Transaction Key.
+Inspect payments, issue linked refunds and check whether a credit settled. The MCP also supports recurring billing, customer profiles, settlement batches and webhooks. Connect your own Authorize.Net merchant account.
+
+## In action
+
+- “Did credit 90001 settle against payment 10001 for $3.25?” The read-only `verify_refund` operation checks the exact credit and reports `pending`, `settled` or `review`.
+- “Which of these subscriptions renew annually?” The `get_subscription_schedules` tool reads the billing interval for each supplied subscription ID.
+
+See the [linked refund guide](skills/linked-refunds/SKILL.md) for the checks before submission, settlement verification and recovery after a lost response.
 
 | Runtime | Supported operations |
 | --- | --- |
@@ -35,12 +42,14 @@ Tool discovery works before credentials are configured. To verify a connection, 
 
 ## Install in Executor
 
-1. Install the community package `@basicbit.executor.community/authorize-net-mcp` in your Executor workspace. Review the listed source revision before copying it. [Executor public apps](https://executor.sh/docs/concepts/apps-and-deployments#public-apps)
+1. Install the community package `@basicbit.executor.community/authorize-net-mcp` in your Executor workspace. Review the listed source revision before copying it. [Executor public apps](https://executor.sh/docs/concepts/apps-and-versions#public-apps-cloud)
 2. Link your own merchant connection and select **Sandbox** or **Production**. Enter both values in the Executor browser form. [Authorize.net credential setup](https://developer.authorize.net/hello_world/common_setup_questions.html)
 3. To test webhook changes, optionally enter a merchant-controlled HTTPS destination origin such as `https://hooks.example.com`. The app checks the exact origin and the current webhook destination before sending a change.
 4. Run `list_operations` and then `describe_operation` before dispatching an operation. Executor requires the merchant link before exposing the app tools.
 
 Use an Authorize.net sandbox merchant in Live Mode to persist test transactions. The Sandbox connection is fixed to the sandbox host independently of the merchant's Test Mode setting. [Authorize.net testing guide](https://developer.authorize.net/hello_world/testing_guide.html)
+
+Existing installations keep their own source. To upgrade, compare the published code with your installed copy. Preserve the app, linked merchant and receipt data. Older connections may lack the optional required billing fields setting. Check account compatibility before changing the provider definition. Never use a fresh installation to resubmit a prior refund.
 
 To install from the signed-in Executor CLI, find the package in `executor apps catalog` and use the full commit shown for it.
 
@@ -60,13 +69,38 @@ executor apps install --package @basicbit.executor.community/authorize-net-mcp -
 
 The `read` tool returns the provider's successful result fields, including billing details and masked payment data when present. A shared filter removes credentials, payment tokens, capture authorization and verification codes, eCheck identity verification fields, unmasked card and bank numbers, unmasked card expiration dates, and credentials or query strings in HTTP URLs. Read results are limited to 1 MiB. Use a smaller page when an operation offers paging. The connector keeps existing pagination and coverage metadata and does not log read results or put them in write receipts. Give access to clients that are authorized to receive merchant and customer data.
 
-Linked card refunds reuse populated billing and customer fields accepted by Authorize.net from the exact settled original charge. The original reference and masked last four still identify the payment. Absent or unusable optional values are omitted. If the original supplies an email address, the request suppresses customer email receipts unless the merchant explicitly requires `customer.email`, in which case the gateway receipt policy applies.
+## Issue and verify a refund
+
+1. Check the merchant and environment. Call `read` with `get_transaction` for the original payment. Confirm settlement and the amount still refundable using prior credits and merchant records. The original charge alone cannot establish the remaining balance.
+2. With approval for that payment and amount, call `write` once with `refund_transaction` (card) or `paypal_refund`. Use the original `transactionId` and a decimal string for `amount`.
+3. Save the first response privately. For approved and held credits, keep the new credit ID in `result.transactionResponse.transId`, the response code, `result.diagnostics.httpStatus` and, when available, `result.diagnostics.gatewayCode`.
+4. Pass the credit ID and the original approved values to `read`. Each verification makes one [transaction details request](https://developer.authorize.net/api/reference/index.html#transaction-reporting-get-transaction-details).
+
+```json
+{"operation":"verify_refund","args":{"transactionId":"10001","creditId":"90001","amount":"3.25"}}
+```
+
+Check `result.verification.status`. A match requires the credit ID, original reference, refund type, transaction response code 1 and exact amount. `amountField` identifies the amount compared.
+
+| Status | Meaning and next step |
+| --- | --- |
+| `pending` | The credit is awaiting settlement. If `settleAmount` is absent, the check uses `authAmount` for this state only. Repeat the read after the next batch. |
+| `settled` | The credit reports `refundSettledSuccessfully` with a matching `settleAmount`. Bank posting can happen later. |
+| `review` | Inspect `result.verification.fields` and the returned transaction. An explicit zero or conflicting settlement amount needs review, as does a held response code 4. |
+
+If the provider also supplies a top-level `verification` field, its filtered value is available under `result.verification.providerValue`.
+
+### Original billing details
+
+Linked card refunds reuse populated billing and customer fields from the exact settled charge. The connector uses the original reference and the last four digits of the masked card. It omits unusable optional values and suppresses email receipts when copying an optional email address. When the merchant explicitly requires `customer.email`, the gateway receipt policy applies.
 
 Merchants can keep using **Required refund billing fields** on their Executor connection or `AUTHORIZE_NET_REFUND_BILLING_FIELDS` in the standalone server. Supported paths are `billTo.firstName`, `billTo.lastName`, `billTo.company`, `billTo.address`, `billTo.city`, `billTo.state`, `billTo.zip`, `billTo.country`, `billTo.phoneNumber`, `billTo.faxNumber`, `customer.id`, and `customer.email`. If a configured field is missing or unusable on the original charge, the connector names the field and stops before submitting the refund.
 
 A Transaction Key can authorize financial operations at Authorize.net. The operation catalog and runtime enforce read and write limits. Keep keys scoped to the intended merchant and environment. [Authorize.net credential setup](https://developer.authorize.net/hello_world/common_setup_questions.html)
 
-To audit recurring revenue, list subscriptions in ascending ID order and follow `result.coverage.nextOffset`. Authorize.net can report zero in `totalNumInResultSet` on later pages that still contain subscriptions. Use the first page's `coverage.totalMatching` and verify the number of distinct IDs across the pages. A short page can end the scan even when the provider total is unknown. The page metadata explains whether the next offset came from the provider total or the page size.
+## Audit recurring revenue
+
+List subscriptions in ascending ID order and follow `result.coverage.nextOffset`. Authorize.net can report zero in `totalNumInResultSet` on later pages that still contain subscriptions. Use the first page's `coverage.totalMatching` and verify the number of distinct IDs across the pages. A short page can end the scan even when the provider total is unknown. The page metadata explains whether the next offset came from the provider total or the page size.
 
 Use `get_subscription_schedules` for exact cadence, with smaller batches for spot checks. Every ID costs one Authorize.net read. Use `complete` and the per-ID outcomes to detect partial results. The gateway list can supply currency. An exact schedule read may omit it. Gateway failures include the sanitized provider code when Authorize.net supplies one.
 
@@ -74,11 +108,22 @@ Each client configuration or Executor installation uses one merchant connection.
 
 ## Coverage
 
-The catalog accounts for 53 gateway request envelopes and every documented Webhooks REST route. It has 24 read and 30 write implementations, with 31 additional entries that explain unmet browser, account, or provider prerequisites. Multiple payment variants share a gateway request envelope.
+The catalog accounts for 53 gateway request envelopes and every documented Webhooks REST route. It has 25 read and 30 write implementations, with 31 additional entries that explain unmet browser, account, or provider prerequisites. Multiple payment variants share a gateway request envelope.
 
 Write operations cover saved-profile payments, capture, void and refund, fraud decisions, supported PayPal continuations, ARB, CIM metadata and webhook management. Availability depends on merchant capabilities. Fresh card or bank data, wallet payloads and form tokens belong in a protected payment flow. See [hosted payment handoffs](docs/hosted.md) and [coverage and verification](docs/coverage.md).
 
-Executor stores a receipt fingerprint before dispatch. Equivalent normalized input for the same linked account returns the receipt. A `not_submitted` result means the connector failed before sending the write or the gateway explicitly rejected authentication before processing a refund. A definitive refund rejection is recorded as `provider_error` and bound to the exact request. Equivalent requests replay that outcome, even if the reason for rejection later clears. A successful refund receipt requires gateway approval and a credit ID. A held refund can settle later and is returned with its status and credit ID. If a receipt reports `completion_unknown`, reconcile using the returned credit ID when available or the original transaction ID. Save any returned credit ID and diagnostics because a receipt replay returns the stored outcome. Failure details can include the HTTP status, gateway codes, and a reported transaction ID. A confirmed refund validation error (reason 33) is a provider rejection. When the gateway gives a recognized field name, the first response includes its request path as `error.diagnostics.missingField`. The error phase identifies where the failure occurred. A `not_submitted` refund with phase `write` reached the gateway, which rejected authentication before processing it. Fields extracted from a non-2xx body appear under `unverifiedGateway`. Confirm any reported transaction ID against the gateway before treating it as a credit.
+## Refund receipts and recovery
+
+Executor records a fingerprint before dispatch. Equivalent normalized input on the same account and operation returns the existing receipt with `replayed: true`. Replays omit the original credit ID and diagnostics. Standalone MCP writes have no receipt store.
+
+| Executor outcome | What to do |
+| --- | --- |
+| `succeeded` | The gateway approved a credit. Verify its settlement with `read`. |
+| `not_submitted` | Check `error.phase`. Preflight stopped before submission, or the gateway rejected authentication during the write. Correct the cause and revalidate. |
+| `provider_error` | The gateway rejected the refund. For reason 33, check `error.diagnostics.missingField` when available. Identical requests retain this outcome even if the underlying issue clears. |
+| `in_flight` or `completion_unknown` | Stop submissions and check the credit. A held refund (response code 4) can settle later. If reporting still shows code 4, verification returns `review` even if the status says settled. |
+
+If a write timed out or returned no credit ID, follow the [read-only recovery steps](skills/linked-refunds/SKILL.md#if-the-credit-id-is-missing). Treat IDs from non-2xx error bodies under `error.diagnostics.unverifiedGateway` as unverified. Never use another write to check status.
 
 ## Development
 

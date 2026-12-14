@@ -106,6 +106,125 @@ test('held and declined transaction outcomes are preserved even when gateway res
   }
 });
 
+test('verify_refund reads only the credit and distinguishes pending from settled with exact amounts', async () => {
+  const operation = getOperation('verify_refund');
+  assert.equal(operation.kind, 'read');
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  const transaction = {
+    transId: '90001', refTransId: '70', transactionType: 'refundTransaction',
+    responseCode: 1, settleAmount: 1.2, authCode: 'never-return', extraMetadata: 'retained',
+  };
+  const batch = { settlementTimeUTC: '2026-01-15T02:00:00Z' };
+  const { client, calls } = mockClient([
+    ok({ transaction: { ...transaction, transactionStatus: 'refundPendingSettlement' } }),
+    ok({ transaction: { ...transaction, responseCode: '1', transactionStatus: 'refundSettledSuccessfully', batch } }),
+  ]);
+  assert.deepEqual((await client.execute(operation, args)).verification, { status: 'pending', amountField: 'settleAmount' });
+  const settled = await client.execute(operation, args);
+  assert.deepEqual(settled.verification, { status: 'settled', amountField: 'settleAmount' });
+  assert.partialDeepStrictEqual(settled, { transaction: { batch, extraMetadata: 'retained' } });
+  assert.doesNotMatch(JSON.stringify(settled), /never-return/);
+  assert.deepEqual(calls.map(call => call.body), Array(2).fill({
+    getTransactionDetailsRequest: { merchantAuthentication: auth, transId: '90001' },
+  }));
+});
+
+test('verify_refund uses the authorized amount only for pending credits without a settlement amount', async () => {
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  const pending = { transId: '90001', refTransId: '70', transactionType: 'refundTransaction',
+    responseCode: 1, transactionStatus: 'refundPendingSettlement', authAmount: '1.20' };
+  for (const [fields, verification] of [
+    [{}, { status: 'pending', amountField: 'authAmount' }],
+    [{ settleAmount: null }, { status: 'pending', amountField: 'authAmount' }],
+    [{ authAmount: '1.19' }, { status: 'review', fields: ['authAmount'] }],
+    [{ settleAmount: '0.00' }, { status: 'review', fields: ['settleAmount'] }],
+    [{ settleAmount: '1.21' }, { status: 'review', fields: ['settleAmount'] }],
+    [{ transactionStatus: 'refundSettledSuccessfully' }, { status: 'review', fields: ['settleAmount'] }],
+  ] as const) {
+    const { client } = mockClient([ok({ transaction: { ...pending, ...fields } })]);
+    const result = await client.execute(getOperation('verify_refund'), args);
+    assert.deepEqual(result.verification, verification);
+  }
+});
+
+test('verify_refund preserves a filtered provider verification field without trusting its verdict', async () => {
+  const { client } = mockClient([ok({ verification: { status: 'settled', authCode: 'hidden' } })]);
+  const result = await client.execute(getOperation('verify_refund'), { transactionId: '70', creditId: '90001', amount: '1.20' });
+  assert.deepEqual(result.verification, { status: 'review', fields: ['transaction'], providerValue: { status: 'settled' } });
+});
+
+test('verify_refund accepts either original reference spelling and requires unambiguous positive evidence', async () => {
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  const credit = { transId: '90001', transactionType: 'refundTransaction', responseCode: 1,
+    settleAmount: '1.20', transactionStatus: 'refundSettledSuccessfully' };
+  for (const [references, expected] of [
+    [{ refTransID: '70' }, 'settled'],
+    [{ refTransId: '70', refTransID: '70' }, 'settled'],
+    [{ refTransId: '0', refTransID: '70' }, 'settled'],
+    [{ refTransId: null, refTransID: '70' }, 'settled'],
+    [{ refTransId: '70', refTransID: null }, 'settled'],
+    [{ refTransID: null }, 'review'],
+    [{ refTransId: null, refTransID: '71' }, 'review'],
+    [{ refTransId: '70', refTransID: '72' }, 'review'],
+    [{ refTransId: '72', refTransID: '70' }, 'review'],
+    [{ refTransID: '0' }, 'review'],
+    [{ refTransId: '70', refTransID: ['70'] }, 'review'],
+  ] as const) {
+    const { client } = mockClient([ok({ transaction: { ...credit, ...references } })]);
+    const result = await client.execute(getOperation('verify_refund'), args);
+    assert.deepEqual(result.verification, expected === 'settled'
+      ? { status: 'settled', amountField: 'settleAmount' } : { status: 'review', fields: ['refTransId'] });
+    assert.partialDeepStrictEqual(result.transaction, references);
+  }
+});
+
+test('verify_refund flags incomplete, contradictory or unrelated credits for review', async () => {
+  const transaction = {
+    transId: '90001', refTransId: '70', transactionType: 'refundTransaction',
+    responseCode: '1', settleAmount: '1.20', transactionStatus: 'refundSettledSuccessfully',
+  };
+  const args = { transactionId: '70', creditId: '90001', amount: '1.2' };
+  for (const changes of [
+    { transId: '90002' }, { refTransId: '71' }, { refTransId: undefined },
+    { transactionType: 'authCaptureTransaction' }, { responseCode: 4 }, { responseCode: undefined },
+    { settleAmount: '1.21' }, { settleAmount: '1.201' }, { settleAmount: undefined },
+    { transactionStatus: 'settledSuccessfully' }, { transactionStatus: 'voided' },
+    { transactionStatus: 'FDSPendingReview' }, { refTransId: '72', settleAmount: '2.01' },
+  ]) {
+    const { client } = mockClient([ok({ transaction: { ...transaction, ...changes } })]);
+    const result = await client.execute(getOperation('verify_refund'), args);
+    assert.deepEqual(result.verification, { status: 'review', fields: Object.keys(changes) });
+  }
+  const { client } = mockClient([ok(), { messages: { resultCode: 'Error', message: [{ code: 'E00040' }] } }]);
+  assert.deepEqual((await client.execute(getOperation('verify_refund'), args)).verification,
+    { status: 'review', fields: ['transaction'] });
+  await assert.rejects(client.execute(getOperation('verify_refund'), args), errorCode('provider_rejected'));
+});
+
+test('verify_refund rejects invalid inputs without contacting the gateway', async () => {
+  const { client, calls } = mockClient();
+  const args = { transactionId: '70', creditId: '90001', amount: '1.20' };
+  for (const changes of [{ creditId: '70' }, { creditId: '0' }, { transactionId: '070' }, { amount: '0' },
+    { amount: 1.2 }, { amount: '1.201' }, { force: true }]) {
+    await assert.rejects(client.execute(getOperation('verify_refund'), { ...args, ...changes }), errorCode('invalid_input'));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('refund preflight explains ineligible original charges without dispatching a write', async () => {
+  const original = { transId: '70', transactionType: 'authCaptureTransaction', transactionStatus: 'settledSuccessfully', settleAmount: '3.99' };
+  for (const [changes, expected] of [
+    [{ transId: '71' }, /identity/], [{ transactionStatus: 'capturedPendingSettlement' }, /status/],
+    [{ transactionType: 'refundTransaction' }, /original settled/], [{ settleAmount: '1.19' }, /exceeds/],
+    [{ settleAmount: undefined }, /amount evidence/], [{}, /masked card/],
+  ] as const) {
+    const { client, calls } = mockClient([ok({ transaction: { ...original, ...changes } })], { allowWrites: true });
+    await assert.rejects(client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '1.20' }), expected);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.body?.getTransactionDetailsRequest);
+  }
+});
+
 test('linked refund copies populated fields from the exact original without putting values in the response', async () => {
   const { client, calls } = mockClient([
     ok({ transaction: {
@@ -135,7 +254,47 @@ test('linked refund copies populated fields from the exact original without putt
     },
     transactionSettings: { setting: [{ settingName: 'emailCustomer', settingValue: 'false' }] },
   } } });
-  assert.deepEqual(result, { transactionResponse: { responseCode: '1', transId: '77' } });
+  assert.deepEqual(result, {
+    transactionResponse: { responseCode: '1', transId: '77' },
+    diagnostics: { httpStatus: 200, gatewayCode: 'I00001' },
+  });
+});
+
+test('absent original references in a write response still require a distinct credit ID', async () => {
+  const original = ok({ transaction: {
+    transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction',
+    settleAmount: '3.99', payment: { creditCard: { cardNumber: 'XXXX1111' } },
+  } });
+  const args = { transactionId: '70', amount: '3.99' };
+  for (const refTransID of [null, '', '0', 0]) {
+    const response = (transId: string) => ok({ transactionResponse: { responseCode: '1', transId, refTransID } });
+    const { client } = mockClient([original, response('77'), original, response('0')], { allowWrites: true });
+    const result = await client.execute(getOperation('refund_transaction'), args);
+    assert.partialDeepStrictEqual(result.transactionResponse, { responseCode: '1', transId: '77' });
+    await assert.rejects(client.execute(getOperation('refund_transaction'), args), errorCode('completion_unknown'));
+  }
+});
+
+test('an apparent approval needs a distinct credit ID and must not contradict the requested original', async () => {
+  const original = ok({ transaction: {
+    transId: '70', transactionStatus: 'settledSuccessfully', transactionType: 'authCaptureTransaction',
+    settleAmount: '3.99', payment: { creditCard: { cardNumber: 'XXXX1111' } },
+  } });
+  for (const response of [{ transId: '70' }, { transId: '77', refTransID: '71' }, { transId: '77', refTransId: '71' },
+    { transId: '77', refTransId: '70', refTransID: '71' }]) {
+    const { client, calls } = mockClient([
+      original, ok({ transactionResponse: { responseCode: '1', ...response } }),
+    ], { allowWrites: true });
+    await assert.rejects(client.execute(getOperation('refund_transaction'), { transactionId: '70', amount: '3.99' }), error => {
+      assert.ok(error instanceof ClientError);
+      assert.equal(error.code, 'completion_unknown');
+      assert.equal(error.diagnostics?.httpStatus, 200);
+      assert.equal(error.diagnostics?.gatewayCode, 'I00001');
+      assert.equal(error.providerTransactionId, response.transId === '70' ? undefined : '77');
+      return true;
+    });
+    assert.equal(calls.length, 2);
+  }
 });
 
 test('linked refund omits malformed optional values and never falls back to shipping details', async () => {

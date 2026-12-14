@@ -53,7 +53,7 @@ function merchantClient(signal: AbortSignal, allowWrites = false) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: 'authorize-net-mcp', version: '0.4.2' });
+  const server = new McpServer({ name: 'authorize-net-mcp', version: '0.5.0' });
 
   server.registerTool('list_operations', {
     description: 'List Authorize.net operations and their availability.',
@@ -67,7 +67,7 @@ function createServer() {
 
   for (const kind of ['read', 'write'] as const) {
     server.registerTool(kind, {
-      description: `Run a named Authorize.net ${kind} in ${environment}. Discover its input with describe_operation.`,
+      description: `Run a named Authorize.net ${kind} in ${environment}. Discover its input with describe_operation. ${kind === 'read' ? 'Use verify_refund to check a credit against its original and amount.' : 'Save the refund credit ID and use read with verify_refund to check settlement. Writes are not deduplicated.'}`,
       inputSchema: dispatchInput,
       annotations: kind === 'read' ? readAnnotations : {
         readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true,
