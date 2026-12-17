@@ -88,6 +88,18 @@ const credentials = new Set([
 ]);
 const instrumentNumbers = new Set(["cardnumber", "accountnumber", "bankaccountnumber", "routingnumber", "abaroutingnumber", "pan"]);
 
+function sanitizedUrl(key: string, name: string, item: string): [string, string][] {
+  try {
+    const parsed = new URL(item);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return [];
+    if (name === "url" && parsed.protocol !== "https:") return [];
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return [[key, parsed.origin + parsed.pathname]];
+  } catch {
+    return [];
+  }
+  return [[key, item]];
+}
+
 function sanitizeRead(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sanitizeRead);
   if (value === null || typeof value !== "object") return value;
@@ -97,14 +109,7 @@ function sanitizeRead(value: unknown): unknown {
     if (instrumentNumbers.has(name) && (typeof item !== "string" || !/^[xX*]+[0-9]{0,4}$/.test(item))) return [];
     if (name === "expirationdate" && (typeof item !== "string" || !/^[xX*\-/]+$/.test(item))) return [];
     if (typeof item === "string" && (name === "url" || /^https?:\/\//i.test(item.trim()))) {
-      try {
-        const parsed = new URL(item);
-        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return [];
-        if (name === "url" && parsed.protocol !== "https:") return [];
-        if (parsed.username || parsed.password || parsed.search || parsed.hash) return [[key, parsed.origin + parsed.pathname]];
-      } catch {
-        return [];
-      }
+      return sanitizedUrl(key, name, item);
     }
     return [[key, sanitizeRead(item)]];
   }));

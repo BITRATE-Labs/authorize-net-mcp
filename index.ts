@@ -9,6 +9,23 @@ import { describeOperation, getOperation, listOperations } from './src/catalog.j
 import { parseDescribeInput, parseDispatchInput, parseListInput, parseWebhookOrigin, readSubscriptionSchedules } from './src/tools.js';
 import { createSqlReceiptStore, NotSubmittedError, runReceiptedMutation } from './src/receipts.js';
 
+function refundIsHeld(result: Record<string, unknown>): boolean {
+  const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
+  return String(transaction?.responseCode) === '4';
+}
+
+function writeFailure(error: unknown, dispatched: boolean): ReturnType<ClientError['details']> {
+  return error instanceof ClientError ? error.details() : {
+    code: dispatched ? 'completion_unknown' : 'invalid_input',
+    message: dispatched ? 'The write outcome could not be confirmed.'
+      : error instanceof PreflightError ? error.message : 'The operation failed before dispatch.',
+  };
+}
+
+function refundCredentialsRejected(error: unknown): boolean {
+  return error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
+}
+
 const fields = object({
   apiLoginId: string({ minLength: 1, title: 'API Login ID' }),
   transactionKey: string({ minLength: 1, title: 'Transaction Key' }),
@@ -142,19 +159,11 @@ export default defineApp(requirements, async (evaluation) => {
               webhookOrigin: parseWebhookOrigin(account.fields.webhookDestinationOrigin),
               refundBillingFields: operation === 'refund_transaction' ? parseRefundBillingFields(account.fields.refundBillingFields) : undefined,
             }).execute(getOperation(operation), args);
-            const transaction = result.transactionResponse as { responseCode?: string | number } | undefined;
-            if (isRefund && String(transaction?.responseCode) === '4') {
-              return { status: 'completion_unknown' };
-            }
-            return { status: 'succeeded' };
+            return { status: isRefund && refundIsHeld(result) ? 'completion_unknown' : 'succeeded' };
           } catch (error) {
-            const detail: ReturnType<ClientError['details']> = error instanceof ClientError ? error.details() : {
-              code: dispatched ? 'completion_unknown' : 'invalid_input',
-              message: dispatched ? 'The write outcome could not be confirmed.'
-                : error instanceof PreflightError ? error.message : 'The operation failed before dispatch.',
-            };
+            const detail = writeFailure(error, dispatched);
             failure = { ...detail, phase: dispatched ? 'write' : 'preflight' };
-            const refundAuthRejected = isRefund && error instanceof ClientError && error.code === 'credentials_rejected' && error.providerCode !== undefined;
+            const refundAuthRejected = isRefund && refundCredentialsRejected(error);
             if (!dispatched || refundAuthRejected) {
               throw new NotSubmittedError(detail.message, detail.code);
             }
