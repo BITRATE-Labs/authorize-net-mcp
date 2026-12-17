@@ -40,6 +40,19 @@ function database() {
 
 const scope = { callerId: "host-caller", accountId: "stable-connection", environment: "sandbox" as const };
 
+async function executorFixture() {
+  const { cache } = isolatedCacheSession(async () => ({
+    ok: true, value: { entry: { value: "generation", version: "v1", freshUntil: Date.now() + 60_000, staleUntil: Date.now() + 60_000 }, lease: null },
+  }));
+  const handler = createAppHandler(app);
+  const requirements = await handler(new Request("https://executor.invalid/", {
+    method: "POST", body: JSON.stringify({ operation: "requirements" }),
+  }), hostContext({ app: {} }));
+  assert.equal(requirements.status, 200);
+  const { value } = await requirements.json();
+  return { cache, handler, value };
+}
+
 test("Executor pauses production writes for exact approval and lets sandbox writes run", async (context) => {
   const { db, storage } = database();
   context.after(() => db.close());
@@ -48,16 +61,8 @@ test("Executor pauses production writes for exact approval and lets sandbox writ
     hosts.push(new URL(input instanceof Request ? input.url : input).hostname);
     return Response.json({ messages: { resultCode: "Ok" }, customerProfileId: "42" });
   });
-  const { cache } = isolatedCacheSession(async () => ({
-    ok: true, value: { entry: { value: "generation", version: "v1", freshUntil: Date.now() + 60_000, staleUntil: Date.now() + 60_000 }, lease: null },
-  }));
+  const { cache, handler, value } = await executorFixture();
   const input = { operation: "create_customer_profile", args: { profile: { merchantCustomerId: "fixture" } } };
-  const handler = createAppHandler(app);
-  const requirements = await handler(new Request("https://executor.invalid/", {
-    method: "POST", body: JSON.stringify({ operation: "requirements" }),
-  }), hostContext({ app: {} }));
-  assert.equal(requirements.status, 200);
-  const { value } = await requirements.json();
   assert.equal(value.icons.length, 1);
   assert.equal(value.icons[0].mimeType, "image/svg+xml");
   assert.match(value.icons[0].src, /^data:image\/svg\+xml;base64,/);
@@ -134,14 +139,7 @@ test("webhook preflight releases only its claim and permits recovery with identi
     if (failTransport) throw new Error("private transport detail");
     return Response.json({ webhookId: "11111111-1111-4111-8111-111111111111", status: "inactive" });
   });
-  const { cache } = isolatedCacheSession(async () => ({
-    ok: true, value: { entry: { value: "generation", version: "v1", freshUntil: Date.now() + 60_000, staleUntil: Date.now() + 60_000 }, lease: null },
-  }));
-  const handler = createAppHandler(app);
-  const requirements = await handler(new Request("https://executor.invalid/", {
-    method: "POST", body: JSON.stringify({ operation: "requirements" }),
-  }), hostContext({ app: {} }));
-  const { value } = await requirements.json();
+  const { cache, handler, value } = await executorFixture();
   const input = { operation: "webhook_create", args: {
     url: "https://hooks.example.test/fixture", status: "inactive", eventTypes: ["net.authorize.payment.authcapture.created"],
   } };
@@ -247,9 +245,21 @@ test("invalid input fails before reservation or transmission", async () => {
   } finally { db.close(); }
 });
 
-test("refund receipts distinguish preflight errors, gateway rejections and unknown outcomes", async (context) => {
-  const { db, storage } = database();
-  context.after(() => db.close());
+type Fixture = {
+  name: string;
+  lookup?: (id: string) => Response;
+  operation?: "charge_profile" | "paypal_refund";
+  write?: () => Response;
+  expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
+  code?: string;
+  transactionId?: string;
+  responseCode?: string;
+  diagnostics?: Record<string, unknown>;
+  resultDiagnostics?: { httpStatus: number; gatewayCode?: string };
+  cause?: { code: string; providerCode?: string };
+};
+
+function refundFixtures() {
   const ok = { resultCode: "Ok" };
   const gatewayError = (code: string) => ({ resultCode: "Error", message: [{ code }] });
   const original = {
@@ -270,19 +280,6 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
   });
   const lostResponse = () => { throw new Error("PRIVATE"); };
   const unreadable = () => new Response("not JSON");
-  type Fixture = {
-    name: string;
-    lookup?: (id: string) => Response;
-    operation?: "charge_profile" | "paypal_refund";
-    write?: () => Response;
-    expected: "not_submitted" | "provider_error" | "completion_unknown" | "succeeded";
-    code?: string;
-    transactionId?: string;
-    responseCode?: string;
-    diagnostics?: Record<string, unknown>;
-    resultDiagnostics?: { httpStatus: number; gatewayCode?: string };
-    cause?: { code: string; providerCode?: string };
-  };
   const missingFieldResponse = (
     errors: Array<{ errorCode: string | number; errorText?: string }>,
     transaction: Record<string, unknown> = {},
@@ -430,6 +427,13 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       messages: { ...ok, message: [{ code: "PRIVATE" }] }, transactionResponse: { responseCode: "1", transId: "90001" },
     }), expected: "succeeded", resultDiagnostics: { httpStatus: 200 } },
   ];
+  return { ok, original, approved, fixtures };
+}
+
+test("refund receipts distinguish preflight errors, gateway rejections and unknown outcomes", async (context) => {
+  const { ok, original, approved, fixtures } = refundFixtures();
+  const { db, storage } = database();
+  context.after(() => db.close());
   let fixture: Fixture;
   const requests: string[] = [];
   context.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
@@ -492,30 +496,21 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
   assert.equal(recovered.replayed, false);
   assert.deepEqual(requests, ["lookup", "lookup", "refundTransaction"]);
 
-  for (const [index, row] of fixtures.entries()) {
-    fixture = row;
-    requests.length = 0;
-    const transactionId = String(10001 + index);
-    const result = await call(transactionId);
-    if (row.diagnostics) {
-      assert.deepEqual(result.error?.diagnostics, row.diagnostics, row.name);
-      assert.equal(result.error.phase, row.lookup ? "preflight" : "write", row.name);
-    }
-    if (row.expected === "not_submitted") {
-      assert.equal(result.status, row.expected, row.name);
-      assert.equal(result.error.code, row.code, row.name);
-      assert.equal(result.receipt, undefined, row.name);
-      const initialRequests = row.write ? ["lookup", "refundTransaction"] : ["lookup"];
-      assert.deepEqual(requests, initialRequests, row.name);
+  const assertRecovery = async (row: Fixture, result: Awaited<ReturnType<typeof call>>, transactionId: string) => {
+    assert.equal(result.status, row.expected, row.name);
+    assert.equal(result.error.code, row.code, row.name);
+    assert.equal(result.receipt, undefined, row.name);
+    const initialRequests = row.write ? ["lookup", "refundTransaction"] : ["lookup"];
+    assert.deepEqual(requests, initialRequests, row.name);
 
-      fixture = { name: "preflight or credentials recover", write: approved, expected: "succeeded" };
-      const recovered = await call(transactionId);
-      assert.equal(recovered.receipt.state, "succeeded", row.name);
-      assert.equal(recovered.replayed, false, row.name);
-      assert.deepEqual(requests, [...initialRequests, "lookup", "refundTransaction"], row.name);
-      continue;
-    }
+    fixture = { name: "preflight or credentials recover", write: approved, expected: "succeeded" };
+    const recovered = await call(transactionId);
+    assert.equal(recovered.receipt.state, "succeeded", row.name);
+    assert.equal(recovered.replayed, false, row.name);
+    assert.deepEqual(requests, [...initialRequests, "lookup", "refundTransaction"], row.name);
+  };
 
+  const assertReceipt = (row: Fixture, result: Awaited<ReturnType<typeof call>>) => {
     assert.equal(result.receipt.state, row.expected, row.name);
     if (row.expected === "completion_unknown" && result.error) {
       assert.equal(result.error.code, "completion_unknown", row.name);
@@ -534,6 +529,9 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
       : transactionResponse, row.name);
     const diagnostics = row.resultDiagnostics ?? (row.expected === "succeeded" ? { httpStatus: 201, gatewayCode: "I00001" } : undefined);
     assert.deepEqual(result.result?.diagnostics, diagnostics, row.name);
+  };
+
+  const assertReplay = async (row: Fixture, result: Awaited<ReturnType<typeof call>>, transactionId: string) => {
     const replay = await call(transactionId);
     assert.equal(replay.replayed, true, row.name);
     assert.deepEqual(replay.receipt, result.receipt, row.name);
@@ -542,5 +540,23 @@ test("refund receipts distinguish preflight errors, gateway rejections and unkno
     const expectedRequests = row.operation === "charge_profile" ? ["authCaptureTransaction"] : ["lookup", "refundTransaction"];
     if (row.operation === "paypal_refund") expectedRequests.unshift("getDetailsTransaction");
     assert.deepEqual(requests, expectedRequests, row.name);
+  };
+
+  for (const [index, row] of fixtures.entries()) {
+    fixture = row;
+    requests.length = 0;
+    const transactionId = String(10001 + index);
+    const result = await call(transactionId);
+    if (row.diagnostics) {
+      assert.deepEqual(result.error?.diagnostics, row.diagnostics, row.name);
+      assert.equal(result.error.phase, row.lookup ? "preflight" : "write", row.name);
+    }
+    if (row.expected === "not_submitted") {
+      await assertRecovery(row, result, transactionId);
+      continue;
+    }
+
+    assertReceipt(row, result);
+    await assertReplay(row, result, transactionId);
   }
 });

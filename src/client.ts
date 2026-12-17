@@ -141,11 +141,11 @@ function normalizeNumericCode(code: unknown): unknown {
   return typeof code === "number" ? String(code) : code;
 }
 
-function refundResult(result: Payload, originalId: string, approvedEnvelope: boolean, gatewayCode?: string): Payload {
-  const response = asObject(result.transactionResponse);
-  const responseCode = normalizeNumericCode(response.responseCode);
-  const transId = typeof response.transId === "string" && /^[1-9]\d{0,31}$/.test(response.transId)
-    ? response.transId : undefined;
+function providerTransactionId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[1-9]\d{0,31}$/.test(value) ? value : undefined;
+}
+
+function refundErrorCodes(response: Payload, gatewayCode?: string) {
   const codes = Array.isArray(response.errors)
     ? response.errors.map((entry: unknown) => normalizeNumericCode(asObject(entry).errorCode))
       .filter((code: unknown): code is string => typeof code === "string" && /^\d{1,8}$/.test(code))
@@ -156,6 +156,14 @@ function refundResult(result: Payload, originalId: string, approvedEnvelope: boo
     && Array.isArray(response.errors) && codes.length === response.errors.length
     && codes.length > 0 && codes.every((code) => code === "33");
   const definitiveError = missingRequiredField ? "33" : codes.find((code) => definitiveRefundErrorCodes.has(code));
+  return { codes, definitiveError };
+}
+
+function refundResult(result: Payload, originalId: string, approvedEnvelope: boolean, gatewayCode?: string): Payload {
+  const response = asObject(result.transactionResponse);
+  const responseCode = normalizeNumericCode(response.responseCode);
+  const transId = providerTransactionId(response.transId);
+  const { codes, definitiveError } = refundErrorCodes(response, gatewayCode);
   if (responseCode === "2" || (responseCode === "3" && definitiveError)) {
     throw new ClientError("provider_rejected", "Authorize.net rejected the refund.", definitiveError ?? codes[0]);
   }
@@ -174,6 +182,12 @@ function gatewayPayload(body: unknown, requestName?: string): Payload {
     ? recordOrEmpty(envelope[wrapper]) : envelope;
 }
 
+function gatewayMessageCode(entries: unknown[], parse: (entry: unknown) => Payload): string | undefined {
+  return entries
+    .map((entry: unknown) => parse(entry).code)
+    .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code));
+}
+
 function gatewayResult(body: unknown, requestName: string, writes: boolean, refundOriginalId?: string): Payload {
   const result = gatewayPayload(body, requestName);
   const messages = asObject(result.messages);
@@ -184,12 +198,16 @@ function gatewayResult(body: unknown, requestName: string, writes: boolean, refu
     }
     return result;
   }
+  return rejectedGatewayResult(result, messages, writes, refundOriginalId);
+}
+
+function rejectedGatewayResult(
+  result: Payload, messages: Payload, writes: boolean, refundOriginalId?: string,
+): Payload {
   if (messages.resultCode !== "Error" || !Array.isArray(messages.message)) {
     throw new Error("Malformed gateway result.");
   }
-  const providerCode = messages.message
-    .map((entry: unknown) => asObject(entry).code)
-    .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code));
+  const providerCode = gatewayMessageCode(messages.message, asObject);
   if (refundOriginalId && result.transactionResponse !== undefined) {
     return refundResult(result, refundOriginalId, false, providerCode);
   }
@@ -245,25 +263,28 @@ function missingRequiredFieldName(errors: unknown): string | undefined {
   }
 }
 
-function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: string): GatewayEvidence {
-  const result = gatewayPayload(body, requestName);
-  const messages = recordOrEmpty(result.messages);
-  if (messages.resultCode !== "Ok" && messages.resultCode !== "Error") return {};
-  const transaction = recordOrEmpty(result.transactionResponse);
-  const gatewayCode = Array.isArray(messages.message) ? messages.message
-    .map((entry: unknown) => recordOrEmpty(entry).code)
-    .find((code: unknown): code is string => typeof code === "string" && /^[EI]\d{5}$/.test(code)) : undefined;
-  const responseCode = normalizeNumericCode(transaction.responseCode);
+function diagnosticErrorCodes(errors: unknown, selectedCode?: string) {
   const transactionErrorCodes = new Set<string>();
   if (selectedCode && /^\d{1,8}$/.test(selectedCode)) transactionErrorCodes.add(selectedCode);
-  if (Array.isArray(transaction.errors)) {
-    for (const entry of transaction.errors) {
+  if (Array.isArray(errors)) {
+    for (const entry of errors) {
       const code = normalizeNumericCode(recordOrEmpty(entry).errorCode);
       if (typeof code === "string" && /^\d{1,8}$/.test(code)) transactionErrorCodes.add(code);
       if (transactionErrorCodes.size === 8) break;
     }
   }
-  const transId = transaction.transId;
+  return transactionErrorCodes;
+}
+
+function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: string): GatewayEvidence {
+  const result = gatewayPayload(body, requestName);
+  const messages = recordOrEmpty(result.messages);
+  if (messages.resultCode !== "Ok" && messages.resultCode !== "Error") return {};
+  const transaction = recordOrEmpty(result.transactionResponse);
+  const gatewayCode = Array.isArray(messages.message) ? gatewayMessageCode(messages.message, recordOrEmpty) : undefined;
+  const responseCode = normalizeNumericCode(transaction.responseCode);
+  const transactionErrorCodes = diagnosticErrorCodes(transaction.errors, selectedCode);
+  const transId = providerTransactionId(transaction.transId);
   const missingField = selectedCode === "33" && responseCode === "3"
     ? missingRequiredFieldName(transaction.errors) : undefined;
   return {
@@ -271,7 +292,7 @@ function gatewayEvidence(body: unknown, requestName?: string, selectedCode?: str
     ...(gatewayCode ? { gatewayCode } : {}),
     ...(typeof responseCode === "string" && /^[1-4]$/.test(responseCode) ? { transactionResponseCode: responseCode } : {}),
     ...(transactionErrorCodes.size ? { transactionErrorCodes: [...transactionErrorCodes] } : {}),
-    ...(typeof transId === "string" && /^[1-9]\d{0,31}$/.test(transId) ? { transactionId: transId } : {}),
+    ...(transId ? { transactionId: transId } : {}),
   };
 }
 
@@ -279,6 +300,55 @@ function uncertain(writes: boolean, providerTransactionId?: string): ClientError
   return writes
     ? new ClientError("completion_unknown", "The provider may have received the write. Reconcile its state before another submission.", undefined, providerTransactionId)
     : new ClientError("provider_unavailable", "The Authorize.net request did not complete.");
+}
+
+async function rejectHttpResponse(
+  response: Response, signal: AbortSignal, writes: boolean, requestName?: string,
+): Promise<never> {
+  const httpStatus = response.status;
+  // Treat an error body as evidence only. An intermediary may have supplied the response.
+  const value = requestName
+    ? await decode(response, AbortSignal.any([signal, AbortSignal.timeout(errorBodyTimeoutMs)])).catch(() => undefined)
+    : undefined;
+  if (!requestName) void response.body?.cancel().catch(() => {});
+  const evidence = gatewayEvidence(value, requestName);
+  const diagnostics = {
+    stage: "http_response" as const, httpStatus,
+    ...(Object.keys(evidence).length ? { unverifiedGateway: evidence } : {}),
+  };
+  if (httpStatus === 401) {
+    throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.").withDiagnostics(diagnostics);
+  }
+  if (!requestName && [400, 403, 404, 405, 422].includes(httpStatus)) {
+    throw new ClientError("provider_rejected", `Authorize.net rejected this request (HTTP ${httpStatus}).`).withDiagnostics(diagnostics);
+  }
+  throw uncertain(writes).withDiagnostics(diagnostics);
+}
+
+function projectResult(
+  operation: Extract<Operation, { status: "available" }>,
+  input: unknown,
+  payload: Payload,
+  family: "gateway" | "rest",
+  diagnostics?: { httpStatus: number; gatewayCode?: string },
+): Payload {
+  const writes = operation.kind === "write";
+  try {
+    const projected = operation.project(payload, input);
+    const result = diagnostics ? { ...projected, diagnostics } : projected;
+    if (new TextEncoder().encode(JSON.stringify(result)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
+      if (writes) throw new Error("Result limit exceeded.");
+      throw new ClientError("invalid_response", "The provider result exceeds the output size limit. Use a smaller page if paging is available.")
+        .withDiagnostics({ stage: "output_size" });
+    }
+    return result;
+  } catch (cause) {
+    if (cause instanceof ClientError && cause.diagnostics?.stage === "output_size") throw cause;
+    const evidence = family === "gateway" ? gatewayEvidence(payload) : {};
+    const error = writes ? uncertain(true, evidence.transactionId)
+      : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
+    throw error.withDiagnostics({ stage: "projection", ...evidence });
+  }
 }
 
 export function createClient(config: ClientConfig) {
@@ -305,25 +375,7 @@ export function createClient(config: ClientConfig) {
     }
 
     const httpStatus = response.status;
-    if (!response.ok) {
-      // Treat an error body as evidence only. An intermediary may have supplied the response.
-      const value = requestName
-        ? await decode(response, AbortSignal.any([signal, AbortSignal.timeout(errorBodyTimeoutMs)])).catch(() => undefined)
-        : undefined;
-      if (!requestName) void response.body?.cancel().catch(() => {});
-      const evidence = gatewayEvidence(value, requestName);
-      const diagnostics = {
-        stage: "http_response" as const, httpStatus,
-        ...(Object.keys(evidence).length ? { unverifiedGateway: evidence } : {}),
-      };
-      if (httpStatus === 401) {
-        throw new ClientError("credentials_rejected", "Authorize.net rejected the merchant credentials.").withDiagnostics(diagnostics);
-      }
-      if (!requestName && [400, 403, 404, 405, 422].includes(httpStatus)) {
-        throw new ClientError("provider_rejected", `Authorize.net rejected this request (HTTP ${httpStatus}).`).withDiagnostics(diagnostics);
-      }
-      throw uncertain(writes).withDiagnostics(diagnostics);
-    }
+    if (!response.ok) return rejectHttpResponse(response, signal, writes, requestName);
 
     let value;
     try {
@@ -429,22 +481,7 @@ export function createClient(config: ClientConfig) {
       const { payload, diagnostics } = wire.family === "gateway"
         ? await requestGateway(wire.name, wire.body, writes)
         : { payload: await requestRest(wire.method, wire.path, wire.body, writes), diagnostics: undefined };
-      try {
-        const projected = operation.project(payload, parsed.data);
-        const result = diagnostics ? { ...projected, diagnostics } : projected;
-        if (new TextEncoder().encode(JSON.stringify(result)).length > (writes ? maxWriteResultBytes : maxReadResultBytes)) {
-          if (writes) throw new Error("Result limit exceeded.");
-          throw new ClientError("invalid_response", "The provider result exceeds the output size limit. Use a smaller page if paging is available.")
-            .withDiagnostics({ stage: "output_size" });
-        }
-        return result;
-      } catch (cause) {
-        if (cause instanceof ClientError && cause.diagnostics?.stage === "output_size") throw cause;
-        const evidence = wire.family === "gateway" ? gatewayEvidence(payload) : {};
-        const error = writes ? uncertain(true, evidence.transactionId)
-          : new ClientError("invalid_response", "The provider result exceeded the operation output contract.");
-        throw error.withDiagnostics({ stage: "projection", ...evidence });
-      }
+      return projectResult(operation, parsed.data, payload, wire.family, diagnostics);
     },
   };
 }
